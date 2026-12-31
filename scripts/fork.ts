@@ -18,6 +18,8 @@ import { ML_DSA_65, NETWORK, type QuantumContracts } from "../courier/src/config
 const SLH_DSA_128S: Address = "0x786c617965720000000000000000000000000101";
 /** Exists on the copy only, and pays for nothing real. */
 export const localCourier = privateKeyToAccount(keccak256(stringToHex("UNIX courier on a local copy of X Layer")));
+/** Gas on the copy costs fifty times what it does on X Layer, and everybody here is one caller. */
+export const copyLimits = { perCallerDay: parseEther("2"), perDay: parseEther("2"), newPerCaller: 500 };
 const DEPLOYER: Address = "0x000000000000000000000000000000005afe0001";
 
 const artifact = (file: string, name = file): { bytecode: Hex; code: Hex } => {

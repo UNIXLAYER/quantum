@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { after, before, test } from "node:test";
 import { encodeAbiParameters, encodeFunctionData, getAddress, parseAbi, parseEther, toHex, type Address, type Hex } from "viem";
-import { accountAbi, accountAddress, approve, messageDigest, toWire, type Call } from "../../kit/src/account.ts";
+import { accountAbi, accountAddress, approve, messageDigest, sessionHash, toWire, type Call } from "../../kit/src/account.ts";
 import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, signDigest, type QuantumKey } from "../../kit/src/keys.ts";
 import { coinPriceFrom, conditionsAbi, whenAfter, whenAtLeast, whenAtMost } from "../../kit/src/orders.ts";
-import { deployQuantum, localCourier, startFork, vouch, type Copy } from "../../scripts/fork.ts";
+import { copyLimits, deployQuantum, localCourier, startFork, vouch, type Copy } from "../../scripts/fork.ts";
 import { NETWORK, type QuantumContracts } from "../src/config.ts";
-import { Courier, sessionHash } from "../src/courier.ts";
+import { Courier } from "../src/courier.ts";
 import { serve } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 
@@ -91,7 +91,7 @@ before(async () => {
   // The copy keeps today's date, or every signature would be far in its future.
   await copy.setNextBlockTimestamp({ timestamp: BigInt(Math.floor(Date.now() / 1000)) });
   contracts = await deployQuantum(copy);
-  courier = new Courier({ rpc: fork.rpc, wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50 });
+  courier = new Courier({ rpc: fork.rpc, wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: copyLimits });
   server = serve(courier, { origins: ["http://localhost:3074"] });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   api = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -224,14 +224,41 @@ test("orders die with the key that signed them", async () => {
 
 test("keeps to its limits", async () => {
   const ana = await owner();
-  const tight = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { perAccount: 2, gas: 900_000n } });
+  const tight = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, perAccount: 2, gas: 900_000n } });
+  const poor = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, perCallerDay: 1n } });
   const pay: Call[] = [{ target: localCourier.address, value: 1n, data: "0x" }];
   const once = async () => tight.deliver({ account: ana.account, keys: ana.keys, signed: await signed(ana, pay), note: "", caller: "somebody" });
   await copy.waitForTransactionReceipt({ hash: await once() });
   await copy.waitForTransactionReceipt({ hash: await once() });
   await assert.rejects(once, /Too many at once/);
+  const cheap = async () => poor.deliver({ account: ana.account, keys: ana.keys, signed: await signed(ana, pay), note: "", caller: "somebody" });
+  await copy.waitForTransactionReceipt({ hash: await cheap() });
+  await assert.rejects(cheap, /paid enough gas from here/);
   const budi = await owner();
   const heavy: Call[] = [{ target: NETWORK.pairFactory, value: 0n, data: encodeFunctionData({ abi, functionName: "launch", args: [{ name: "Horse", symbol: "HORSE", metaURI: "x".repeat(2_000), quote: OKB, feeRecipient: budi.account, buyTaxBps: 200, sellTaxBps: 200, holderShareBps: 0, burnShareBps: 0, path: "0x", minQuote: 0n }] }) }];
   const signedHeavy = await signed(budi, heavy);
   await assert.rejects(tight.deliver({ account: budi.account, keys: budi.keys, signed: signedHeavy, note: "", caller: "else" }), /more gas than the courier pays for/);
+});
+
+test("takes orders only from accounts that can pay, and only so many", async () => {
+  const ana = await owner(), poor = await owner("0");
+  const { coin, poolId } = await launch(ana);
+  const small = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, orders: 2, ordersPerCaller: 3 } });
+  const dip = [whenAtMost(contracts.conditions, poolId, (await priceOf(poolId)) / 2, 18), ...trade(coin, true, parseEther("0.1"))];
+  const place = async (who: Owner, caller: string) => small.placeOrder({ account: who.account, keys: who.keys, signed: await signed(who, dip), note: "", caller });
+  await assert.rejects(place(poor, "poor"), /does not hold enough OKB/);
+  await place(ana, "home");
+  await place(ana, "home");
+  await assert.rejects(place(ana, "home"), /2 orders waiting/);
+  await place(await owner(), "home");
+  await assert.rejects(place(await owner(), "home"), /enough new orders from here/);
+});
+
+test("says when a wallet of the owner's own can still carry it", async () => {
+  const ana = await owner();
+  const odd: Call[] = [{ target: NETWORK.poolManager, value: 0n, data: "0x12345678" }];
+  const answer = await post("/v1/deliver", { account: ana.account, keys: ana.keys, signed: await signed(ana, odd) });
+  assert.deepEqual([answer.status, answer.own], [400, true]);
+  const wrong = await post("/v1/deliver", { account: ana.account, keys: ana.keys, signed: await signed(ana, [{ target: ana.account, value: 0n, data: "0x" }], { key: (await owner()).daily }) });
+  assert.deepEqual([wrong.status, wrong.own], [400, false]);
 });

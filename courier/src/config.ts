@@ -25,10 +25,13 @@ export type Limits = {
   perCaller: number;
   /** New accounts per caller in a day. */
   newPerCaller: number;
-  /** OKB the courier spends in a day at most, in wei. */
+  /** OKB the courier spends in a day at most, in wei: for one caller, and in all. */
+  perCallerDay: bigint;
   perDay: bigint;
-  /** Waiting orders per account. */
+  /** Waiting orders per account and in all, and new ones per caller in a day. */
   orders: number;
+  ordersInAll: number;
+  ordersPerCaller: number;
   /** The longest an order may wait, in seconds. */
   orderLife: number;
 };
@@ -38,8 +41,11 @@ export const LIMITS: Limits = {
   perAccount: 60,
   perCaller: 120,
   newPerCaller: 20,
-  perDay: 20_000_000_000_000_000n, // 0.02 OKB, some 2,000 trades
-  orders: 20,
+  perCallerDay: 4_000_000_000_000_000n, // 0.004 OKB, some 400 trades
+  perDay: 40_000_000_000_000_000n,
+  orders: 30,
+  ordersInAll: 5_000,
+  ordersPerCaller: 100,
   orderLife: 30 * 86_400,
 };
 

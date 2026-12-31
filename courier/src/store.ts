@@ -15,6 +15,8 @@ export type Order = {
   nonce: string;
   deadline: number;
   created: number;
+  /** Who placed it, as a salted hash, to count by. */
+  caller: string;
   state: OrderState;
   hash: Hex | null;
   /** The last reason it could not go through once its condition was met. */
@@ -32,7 +34,7 @@ export class Store {
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS orders (
         id TEXT PRIMARY KEY, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, keys TEXT, nonce TEXT NOT NULL,
-        deadline INTEGER NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT,
+        deadline INTEGER NOT NULL, created INTEGER NOT NULL, caller TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT,
         UNIQUE (account, nonce)
       );
       CREATE INDEX IF NOT EXISTS orders_open ON orders (state, account);
@@ -48,8 +50,21 @@ export class Store {
   close() { this.db.close(); }
 
   addOrder(order: Omit<Order, "state" | "hash" | "why">) {
-    this.db.prepare("INSERT INTO orders (id, account, note, signed, keys, nonce, deadline, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(order.id, order.account, order.note, order.signed, order.keys, order.nonce, order.deadline, order.created);
+    this.db.prepare("INSERT INTO orders (id, account, note, signed, keys, nonce, deadline, created, caller) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(order.id, order.account, order.note, order.signed, order.keys, order.nonce, order.deadline, order.created, order.caller);
+  }
+
+  /** How many orders wait: of one account and in all, and how many one caller placed since a moment. */
+  waiting(account: Address, caller: string, since: number): { ofAccount: number; inAll: number; byCaller: number } {
+    return this.db.prepare(`SELECT
+      (SELECT COUNT(*) FROM orders WHERE state = 'waiting' AND account = ?) AS ofAccount,
+      (SELECT COUNT(*) FROM orders WHERE state = 'waiting') AS inAll,
+      (SELECT COUNT(*) FROM orders WHERE caller = ? AND created >= ?) AS byCaller`).get(account, caller, since) as { ofAccount: number; inAll: number; byCaller: number };
+  }
+
+  /** When a transaction went out, in unix seconds. */
+  sentAt(hash: Hex): number {
+    return (this.db.prepare("SELECT created FROM deliveries WHERE hash = ?").get(hash) as { created: number } | undefined)?.created ?? 0;
   }
 
   setOrder(id: string, state: OrderState, more: { hash?: Hex; why?: string } = {}) {

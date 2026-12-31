@@ -15,7 +15,7 @@ import { Courier, Refusal } from "../courier/src/courier.ts";
 import { serve, watchOrders } from "../courier/src/server.ts";
 import { Store } from "../courier/src/store.ts";
 import { fillFeed } from "./feed.ts";
-import { deployQuantum, localCourier, startFork, vouch } from "./fork.ts";
+import { copyLimits, deployQuantum, localCourier, startFork, vouch } from "./fork.ts";
 
 const PORTS = { copy: 8596, courier: 3073, site: 3074, feed: 3075 };
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -53,7 +53,7 @@ mkdirSync(data, { recursive: true });
 writeFileSync(`${data}/contracts.json`, JSON.stringify(contracts, null, 2));
 cpSync(here("../data/feed-base"), `${data}/feed`, { recursive: true });
 
-const courier = new Courier({ rpc, wallet: localCourier, contracts, store: new Store(`${data}/courier.sqlite`), log: (text) => say(`courier: ${text}`), beforeCheck: vouch(copy), pollingInterval: 300 });
+const courier = new Courier({ rpc, wallet: localCourier, contracts, store: new Store(`${data}/courier.sqlite`), log: (text) => say(`courier: ${text}`), beforeCheck: vouch(copy), pollingInterval: 300, limits: copyLimits });
 watchOrders(courier, 1_000);
 serve(courier, {
   origins: [`http://localhost:${PORTS.site}`, `http://127.0.0.1:${PORTS.site}`],
@@ -78,6 +78,9 @@ run("feed", "../../indexer", process.execPath, ["--no-warnings", "index.mjs"], {
 run("site", "../../web-quantum", "npx", ["vinext", "dev", "--port", String(PORTS.site)], {
   NEXT_PUBLIC_XLAYER_RPC: rpc,
   NEXT_PUBLIC_UNIX_API: `http://127.0.0.1:${PORTS.feed}`,
-  NEXT_PUBLIC_UNIX_COURIER: `http://127.0.0.1:${PORTS.courier}`,
+  NEXT_PUBLIC_QUANTUM_FACTORY: contracts.factory,
+  NEXT_PUBLIC_QUANTUM_ACCOUNT: contracts.implementation,
+  NEXT_PUBLIC_QUANTUM_CONDITIONS: contracts.conditions,
+  NEXT_PUBLIC_QUANTUM_COURIER: `http://127.0.0.1:${PORTS.courier}`,
 });
 say(`open http://localhost:${PORTS.site}`);

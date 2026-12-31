@@ -1,6 +1,6 @@
 import {
   concatHex, encodeAbiParameters, encodeFunctionData, getAddress, getCreate2Address, hashTypedData, hexToBigInt, keccak256, parseAbi, toHex,
-  type Address, type Hex,
+  stringToHex, type Address, type Hex,
 } from "viem";
 import { signDigest, type KeyKind, type QuantumKey } from "./keys.ts";
 
@@ -117,6 +117,9 @@ export function signMessageHash(key: QuantumKey, message: { chainId: number; acc
     [key.kind, toHex(key.publicKey), toHex(signDigest(key, messageDigest(message)))],
   );
 }
+
+/** What an owner signs, as a message, to read the orders the courier keeps for them. */
+export const sessionHash = (until: number): Hex => keccak256(stringToHex(`Read my waiting orders at UNIX until ${until}`));
 
 export type Transaction = { to: Address; data: Hex };
 
