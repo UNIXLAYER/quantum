@@ -20,8 +20,11 @@ interface IUpgradedAddresses {
 ///         trader closed it, and then does the arithmetic itself. The prices come from the desk, which is a quantum
 ///         account too, so its post-quantum signature is under every one of them.
 ///
-///         The desk cannot trade for anybody, change an order, or write a result that its prices do not give. What it
-///         could do is name a wrong price or leave a position out: both stay visible here for good.
+///         The desk cannot trade for anybody, change an order, or write a result that its prices do not give. A market
+///         order only counts if it was filled within a minute after its signature, and a close if it was carried out within
+///         a minute. What the desk still could do is name a wrong price, pass over a liquidation or leave a position out.
+///         Every price is written down here with its second, so it can be held against the markets. Of a position that was
+///         left out only the trader knows, who has the signed order.
 ///
 ///         No owner and no way to change the rules. The paper dollars are worth nothing and cannot be sent.
 contract QuantumPerps {
@@ -114,8 +117,12 @@ contract QuantumPerps {
     uint256 private constant ONE = 10_000;
     /// A position is liquidated when a fiftieth of its margin is left.
     uint256 private constant LAST_BIT = 50;
-    /// Clocks differ, and a new key takes a moment to get around.
+    /// Clocks differ, and a new key takes a moment to get around. Also the most between a signature and what it asks for.
     uint256 private constant SLACK = 60;
+    /// What is open at the end of the season gets a price from right after it.
+    uint256 public constant LAST_PRICES = 10 minutes;
+    /// For so long after the season results still come in. From then on the ranking is final.
+    uint256 public constant LAST_RESULTS = 2 days;
 
     bytes32 private constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
@@ -154,6 +161,7 @@ contract QuantumPerps {
         uint256 exit,
         uint256 payout,
         End end,
+        uint64 openedAt,
         uint64 endedAt
     );
     event Transfer(address indexed from, address indexed to, uint256 value);
@@ -202,7 +210,8 @@ contract QuantumPerps {
         emit Joined(msg.sender, entrant.number, inviter);
     }
 
-    /// @notice Puts another key in charge of the orders. What the one before signed until now still counts.
+    /// @notice Puts another key in charge of the orders. Open positions stay as they are. An order that still waits for its
+    ///         price goes with the key that signed it.
     function setTradingKey(bytes calldata tradingKey) external {
         if (_entrants[msg.sender].number == 0) revert NotJoined(msg.sender);
         TradingKey[] storage keys = _keys[msg.sender];
@@ -215,6 +224,7 @@ contract QuantumPerps {
     /// @notice Works out finished positions, in the order in which they ended.
     function settle(Result[] calldata results) external {
         if (msg.sender != DESK) revert NotTheDesk();
+        if (block.timestamp > END + LAST_RESULTS) revert SeasonOver();
         for (uint256 i = 0; i < results.length; i++) {
             _settle(i, results[i]);
         }
@@ -262,6 +272,7 @@ contract QuantumPerps {
             payout,
             // A close that comes in beyond a line ends there all the same.
             result.end == End.Closed && line != End.Closed ? line : result.end,
+            result.openedAt,
             result.endedAt
         );
     }
@@ -381,10 +392,16 @@ contract QuantumPerps {
         uint256 opened = result.openedAt;
         uint256 ended = result.endedAt;
         if (result.entry == 0 || result.exit == 0) return false;
-        if (opened < START * 1000 || opened >= END * 1000 || opened < result.order.signedAt || ended < opened) return false;
+        if (opened < START * 1000 || opened >= END * 1000 || opened < result.order.signedAt || ended < opened) {
+            return false;
+        }
         if (ended > (block.timestamp + SLACK) * 1000) return false;
-        if (result.end == End.Season) return ended >= END * 1000;
-        return ended <= END * 1000 && (result.end != End.Closed || ended >= result.closeSignedAt);
+        // An order without a limit is for right now. One with a limit waits for its price.
+        if (result.order.limit == 0 && opened > uint256(result.order.signedAt) + SLACK * 1000) return false;
+        if (result.end == End.Season) return ended >= END * 1000 && ended <= (END + LAST_PRICES) * 1000;
+        if (ended > END * 1000) return false;
+        uint256 closing = result.closeSignedAt;
+        return result.end != End.Closed || (ended >= closing && ended <= closing + SLACK * 1000);
     }
 
     /// @dev The key has to be the one that was in charge at that moment, in milliseconds.

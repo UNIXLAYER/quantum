@@ -120,9 +120,7 @@ contract QuantumPerpsTest is Base {
         assertEq(perps.tradingKeysOf(address(ana.account))[0].place.code, bytes.concat(hex"00", _keyOf("ana")));
 
         bytes memory again = abi.encodeCall(QuantumPerps.join, (_keyOf("ana"), address(0)));
-        _runFails(
-            ana, Key.Daily, address(perps), again, abi.encodeWithSelector(QuantumPerps.AlreadyJoined.selector)
-        );
+        _runFails(ana, Key.Daily, address(perps), again, abi.encodeWithSelector(QuantumPerps.AlreadyJoined.selector));
     }
 
     function test_OnlyPostQuantumAccountsJoin() public {
@@ -219,6 +217,7 @@ contract QuantumPerpsTest is Base {
             BTC + 44e8,
             119_992_000,
             QuantumPerps.End.Closed,
+            result.openedAt,
             result.endedAt
         );
         desk.account.execute(calls, approval);
@@ -283,11 +282,7 @@ contract QuantumPerpsTest is Base {
         QuantumPerps.Result memory result =
             _result(_order(ana, true, 1000, 10, 100e6), BTC, BTC + 44e8, QuantumPerps.End.Closed);
         _runFails(
-            ana,
-            Key.Daily,
-            address(perps),
-            _batch(result),
-            abi.encodeWithSelector(QuantumPerps.NotTheDesk.selector)
+            ana, Key.Daily, address(perps), _batch(result), abi.encodeWithSelector(QuantumPerps.NotTheDesk.selector)
         );
     }
 
@@ -382,6 +377,28 @@ contract QuantumPerpsTest is Base {
         result.endedAt = endedAt;
         result.exit = 0;
         _refused(result, "out of time");
+        result.exit = BTC;
+        _settle(result);
+
+        // Whoever trades at the market is filled within a minute, and gets out within a minute.
+        order = _order(ana, true, 500, 10, 100e6);
+        order.signedAt -= 200_000;
+        result = _result(order, BTC, BTC, QuantumPerps.End.Closed);
+        (result.openedAt, result.endedAt) = (order.signedAt + 60_001, order.signedAt + 65_000);
+        _refused(result, "out of time");
+        result.openedAt--;
+        _settle(result);
+        order.nonce++;
+        result = _result(order, BTC, BTC, QuantumPerps.End.Closed);
+        result.endedAt = result.closeSignedAt + 60_001;
+        _refused(result, "out of time");
+        result.endedAt--;
+        _settle(result);
+        // One with a limit has all the time in the world.
+        (order.nonce, order.limit) = (order.nonce + 1, BTC * 2);
+        result = _result(order, BTC, BTC - 1_000e8, QuantumPerps.End.Liquidated);
+        (result.openedAt, result.endedAt) = (order.signedAt + 150_000, order.signedAt + 160_000);
+        _settle(result);
 
         vm.warp(START + 5); // opened a moment before the season
         order = _order(ana, true, 500, 10, 100e6);
@@ -404,6 +421,24 @@ contract QuantumPerpsTest is Base {
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "out of time");
         order.signedAt = uint64(END * 1000);
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Season), "out of time");
+    }
+
+    /// The last prices are those of the end, and two days later the ranking is final.
+    function test_TheSeasonIsOverForGood() public {
+        _begin();
+        vm.warp(END - 1);
+        QuantumPerps.Result memory result =
+            _result(_order(ana, true, 500, 10, 100e6), BTC, BTC + 100e8, QuantumPerps.End.Season);
+        vm.warp(END + 2 days);
+        result.endedAt = uint64((END + 10 minutes) * 1000) + 1;
+        _refused(result, "out of time");
+        result.endedAt--;
+        bytes memory late = _batch(result);
+        vm.warp(END + 2 days + 1);
+        _runFails(desk, Key.Daily, address(perps), late, abi.encodeWithSelector(QuantumPerps.SeasonOver.selector));
+        vm.warp(END + 2 days);
+        _run(desk, Key.Daily, address(perps), late);
+        assertEq(perps.entrantOf(address(ana.account)).trades, 1);
     }
 
     function test_OneBadResultStopsTheBatchAndIsNamed() public {
@@ -430,7 +465,9 @@ contract QuantumPerpsTest is Base {
         _begin();
         QuantumPerps.Order memory before = _order(ana, true, 500, 10, 100e6);
         QuantumPerps.Result memory old = _result(before, BTC, BTC, QuantumPerps.End.Closed);
-        QuantumPerps.Result memory late = _result(_order(ana, true, 500, 10, 100e6), BTC, BTC, QuantumPerps.End.Closed);
+        QuantumPerps.Order memory waits = _order(ana, true, 500, 10, 100e6);
+        waits.limit = BTC * 2;
+        QuantumPerps.Result memory late = _result(waits, BTC, BTC - 1_000e8, QuantumPerps.End.Liquidated);
 
         vm.warp(vm.getBlockTimestamp() + 10);
         _run(ana, Key.Daily, address(perps), abi.encodeCall(QuantumPerps.setTradingKey, (_keyOf("second"))));

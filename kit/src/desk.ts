@@ -47,6 +47,7 @@ export function batches(results: readonly PerpsResult[]): PerpsResult[][] {
 export class Desk {
   readonly #setup: DeskSetup;
   readonly #keys = new Map<Address, LedgerKey[]>();
+  #last: Promise<unknown> = Promise.resolve();
 
   constructor(setup: DeskSetup) { this.#setup = setup; }
 
@@ -79,13 +80,20 @@ export class Desk {
 
   /**
    * Hands positions to X Layer, in the order in which they ended, and waits until it has worked them out. Those it has
-   * already are left out, so a batch whose answer got lost can simply be handed in again.
+   * already are left out, so a batch whose answer got lost can simply be handed in again. One batch goes after the
+   * other, since it may rest on what the one before it won.
    */
-  async settle(results: readonly PerpsResult[]): Promise<{ hash: Hex | null; positions: Hex[] }> {
+  settle(results: readonly PerpsResult[]): Promise<{ hash: Hex | null; positions: Hex[] }> {
+    const mine = this.#last.then(() => this.#settle(results));
+    this.#last = mine.catch(() => {});
+    return mine;
+  }
+
+  async #settle(results: readonly PerpsResult[]): Promise<{ hash: Hex | null; positions: Hex[] }> {
     const { ledger, client, account, key, courier } = this.#setup;
     const positions = results.map(({ order }) => positionOf(order, ledger));
     const done = await readSettled(client, ledger, positions);
-    const open = results.map((result, index) => ({ result, index })).filter(({ index }) => !done[index]);
+    const open = results.map((result, index) => ({ result, index })).filter(({ index }) => !done[index] && positions.indexOf(positions[index]) === index);
     if (!open.length) return { hash: null, positions };
     const batch = open.map(({ result }) => result);
     if (batches(batch).length > 1) throw new Error("Too many positions for one batch");
@@ -111,8 +119,9 @@ export class Desk {
 
     for (let tries = 0; tries < 120; tries++) {
       const receipt = await getTransactionReceipt(client, { hash: answer.hash }).catch(() => null);
-      if (receipt?.status === "success") return { hash: answer.hash, positions };
-      if (receipt) throw new Error(`The batch failed on X Layer: ${answer.hash}`);
+      if (receipt?.status === "reverted") throw new Error(`The batch failed on X Layer: ${answer.hash}`);
+      // The hash is only the courier's word. Whether the positions are settled, X Layer says itself.
+      if (receipt && (await readSettled(client, ledger, positions).catch(() => [false])).every(Boolean)) return { hash: answer.hash, positions };
       await new Promise((next) => setTimeout(next, 500));
     }
     throw new Error(`No receipt yet for ${answer.hash}`);

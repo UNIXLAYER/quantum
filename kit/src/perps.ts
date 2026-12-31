@@ -1,6 +1,6 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha512 } from "@noble/hashes/sha2.js";
-import { decodeFunctionData, encodeFunctionData, hashTypedData, hexToBigInt, hexToBytes, hexToString, isAddress, isAddressEqual, isHex, keccak256, parseAbi, stringToBytes, stringToHex, toHex, type Address, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, getAddress, hashTypedData, hexToBigInt, hexToBytes, hexToString, isAddress, isAddressEqual, isHex, keccak256, parseAbi, stringToBytes, stringToHex, toHex, type Address, type Hex } from "viem";
 import type { Call } from "./account.ts";
 import { DAILY, dailyKey, isSigned, signDigest, type QuantumKey } from "./keys.ts";
 
@@ -39,7 +39,7 @@ export const perpsAbi = parseAbi([
   "function END() view returns (uint256)",
   "event Joined(address indexed account, uint256 number, address indexed inviter)",
   "event TradingKeySet(address indexed account, uint256 index, bytes32 keyHash)",
-  "event Settled(bytes32 indexed position, address indexed account, bytes32 indexed market, bool long, uint256 leverage, uint256 collateral, uint256 entry, uint256 exit, uint256 payout, uint8 end, uint64 endedAt)",
+  "event Settled(bytes32 indexed position, address indexed account, bytes32 indexed market, bool long, uint256 leverage, uint256 collateral, uint256 entry, uint256 exit, uint256 payout, uint8 end, uint64 openedAt, uint64 endedAt)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
   "error SeasonOver()",
   "error NotPostQuantum(address account)",
@@ -165,7 +165,7 @@ export function orderFromWire(wire: unknown): PerpsOrder {
   };
   if (typeof account !== "string" || !isAddress(account, { strict: false }) || typeof market !== "string" || !/^[A-Z]{2,10}$/.test(market) || typeof long !== "boolean") throw new Error("Not an order");
   if (![leverage, ceiling].every((value) => Number.isInteger(value) && Number(value) > 0 && Number(value) < 2 ** 32)) throw new Error("Not an order");
-  return { account, market, long, leverage: Number(leverage), ceiling: Number(ceiling), collateral: whole(collateral, 64n), limit: whole(limit, 128n), signedAt: whole(signedAt, 64n), nonce: whole(nonce, 256n) };
+  return { account: getAddress(account), market, long, leverage: Number(leverage), ceiling: Number(ceiling), collateral: whole(collateral, 64n), limit: whole(limit, 128n), signedAt: whole(signedAt, 64n), nonce: whole(nonce, 256n) };
 }
 
 // ------------------------------------------------------------------ results
