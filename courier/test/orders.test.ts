@@ -100,6 +100,12 @@ test("orders die with the key that signed them", async () => {
   const next = dailyKey(dailySeed(ana.phrase, 1));
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "replaceDailyKey", args: [keyHash(next)] }) }], { key: ana.recovery })).error, undefined);
   await reaches(ana.account, "dip", "cancelled");
+  // Also one whose moment is far away: it must not look as if it were still waiting.
+  const far = await post("/v1/orders", { account: ana.account, signed: await order({ ...ana, daily: next }, [whenAfter(contracts.conditions, Number(await clock()) + 86_400), ...trade(coin, true, parseEther("0.1"))]), note: "tomorrow" });
+  assert.equal(far.status, 200, String(far.error));
+  await reaches(ana.account, "tomorrow", "waiting");
+  assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "voidSignatures" }) }], { key: next })).error, undefined);
+  await reaches(ana.account, "tomorrow", "cancelled");
 });
 
 test("takes orders only from accounts that can pay, and only so many", async () => {

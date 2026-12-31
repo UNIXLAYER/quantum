@@ -13,6 +13,8 @@ export type Order = {
   digest: Hex;
   /** Of two orders under one nonce only one is ever carried out. */
   nonce: string;
+  /** What the account had when it signed. Once it has another, the signature is void. */
+  epoch: string;
   deadline: number;
   created: number;
   /** Who placed it, as a salted hash, to count by. */
@@ -35,7 +37,7 @@ export class Store {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS orders (
-        id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, nonce TEXT NOT NULL,
+        id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, nonce TEXT NOT NULL, epoch TEXT NOT NULL,
         deadline INTEGER NOT NULL, created INTEGER NOT NULL, caller TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT
       );
       CREATE INDEX IF NOT EXISTS orders_open ON orders (state, account);
@@ -52,8 +54,8 @@ export class Store {
   close() { this.db.close(); }
 
   addOrder(order: Omit<Order, "state" | "hash" | "why">) {
-    this.db.prepare("INSERT INTO orders (id, digest, account, note, signed, nonce, deadline, created, caller) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(order.id, order.digest, order.account, order.note, order.signed, order.nonce, order.deadline, order.created, order.caller);
+    this.db.prepare("INSERT INTO orders (id, digest, account, note, signed, nonce, epoch, deadline, created, caller) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(order.id, order.digest, order.account, order.note, order.signed, order.nonce, order.epoch, order.deadline, order.created, order.caller);
   }
 
   /** How many orders wait: of one account and in all, and how many one caller placed since a moment. */

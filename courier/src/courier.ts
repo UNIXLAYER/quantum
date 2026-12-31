@@ -1,11 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  BaseError, createPublicClient, createWalletClient, decodeErrorResult, decodeFunctionData, defineChain, encodeFunctionData, http, isAddressEqual, keccak256, parseAbi,
+  BaseError, createPublicClient, createWalletClient, decodeFunctionData, defineChain, encodeFunctionData, http, isAddressEqual, keccak256,
   type Address, type Hex, type LocalAccount, type PublicClient, type Transport, type WalletClient, type Chain,
 } from "viem";
 import { ANYBODY, accountAbi, accountAddress, confirmation, delivery, executeDigest, factoryAbi, fromWire, messageDigest, sessionHash, toWire, type Call, type FirstKeys, type Signed } from "../../kit/src/account.ts";
 import { conditionsAbi } from "../../kit/src/orders.ts";
 import { DAILY, RECOVERY, isSigned, networkCheck } from "../../kit/src/keys.ts";
+import { WORDS, reasonOf } from "../../kit/src/reasons.ts";
 import { COIN_CALLS, LIMITS, NETWORK, type Limits, type QuantumContracts } from "./config.ts";
 import type { Delivery, Order, Store } from "./store.ts";
 
@@ -26,6 +27,7 @@ const ZERO: Hex = `0x${"00".repeat(32)}`;
 const MOST_NOTE = 600;
 const CREATED = "Account created on X Layer";
 const NEW_WORDS = "New words took over";
+const VOID = "The account's keys changed or its signatures were voided";
 const DAY = 86_400;
 /** After this many seconds without a receipt a transaction counts as lost. */
 const LOST = 180;
@@ -164,7 +166,7 @@ export class Courier {
 
   private async pay(account: Address, transaction: { to: Address; data: Hex }, about: { request: string; caller: string; note: string; fresh: boolean; signed: boolean }): Promise<Hex> {
     // The estimate is the dry run: what would fail is refused here and costs nobody anything.
-    const needed = await this.client.estimateGas({ account: this.address, ...transaction }).catch((error) => { throw new Refusal(explain(error)); });
+    const needed = await this.client.estimateGas({ account: this.address, ...transaction }).catch((error) => { throw new Refusal(reasonOf(error) ?? (/insufficient|exceeds the balance|OutOfFund/i.test(short(error)) ? "The account does not hold enough OKB" : "This would fail right now, so it was not sent")); });
     // A trade that lands first can leave ours with more to do. Gas that is not used is not paid.
     const gas = needed + needed / 4n + 400_000n;
     if (gas > this.limits.gas) throw new Refusal("This takes more gas than the courier pays for", true);
@@ -225,7 +227,7 @@ export class Courier {
     const meanwhile = this.setup.store.orderWith(keys.digest);
     if (meanwhile) return meanwhile;
     const id = randomBytes(12).toString("hex");
-    this.setup.store.addOrder({ id, digest: keys.digest, account: input.account, note: input.note, signed: JSON.stringify(toWire(signed)), nonce: signed.approval.nonce.toString(), deadline: Number(signed.approval.deadline), created: now(), caller: input.caller });
+    this.setup.store.addOrder({ id, digest: keys.digest, account: input.account, note: input.note, signed: JSON.stringify(toWire(signed)), nonce: signed.approval.nonce.toString(), epoch: keys.epochs[signed.approval.key].toString(), deadline: Number(signed.approval.deadline), created: now(), caller: input.caller });
     this.log(`${input.account} placed an order`);
     return id;
   }
@@ -242,10 +244,10 @@ export class Courier {
     return token;
   }
 
-  orders(token: string): Omit<Order, "signed" | "digest" | "caller">[] {
+  orders(token: string): Omit<Order, "signed" | "digest" | "epoch" | "caller">[] {
     const session = this.sessions.get(token);
     if (!session || session.until < now()) throw new Refusal("Sign in again to see your orders");
-    return this.setup.store.ordersOf(session.account).map(({ signed: _signed, digest: _digest, caller: _caller, ...order }) => order);
+    return this.setup.store.ordersOf(session.account).map(({ signed: _signed, digest: _digest, epoch: _epoch, caller: _caller, ...order }) => order);
   }
 
   activity(account: Address): Delivery[] { return this.setup.store.deliveriesOf(account); }
@@ -255,7 +257,10 @@ export class Courier {
     const open = this.setup.store.openOrders();
     if (!open.length) return;
     const batches = open.map((order) => fromWire(JSON.parse(order.signed)));
-    const used = await Promise.all(open.map(({ account }, i) => this.client.readContract({ address: account, abi: accountAbi, functionName: "isNonceUsed", args: [batches[i].approval.key, batches[i].approval.nonce] }).catch(() => null)));
+    const [used, epochs] = await Promise.all([
+      Promise.all(open.map(({ account }, i) => this.client.readContract({ address: account, abi: accountAbi, functionName: "isNonceUsed", args: [batches[i].approval.key, batches[i].approval.nonce] }).catch(() => null))),
+      Promise.all(open.map(({ account }, i) => this.client.readContract({ address: account, abi: accountAbi, functionName: "epochOf", args: [batches[i].approval.key] }).catch(() => null))),
+    ]);
     const waiting: { order: Order; signed: Signed; met: Promise<boolean> }[] = [];
     for (const [i, order] of open.entries()) {
       if (order.state === "sent") {
@@ -263,6 +268,7 @@ export class Courier {
         if (receipt) this.setup.store.setOrder(order.id, receipt.status === "success" ? "done" : "waiting");
         else if (this.setup.store.sentAt(order.hash!) < now() - LOST) this.setup.store.setOrder(order.id, "waiting");
       } else if (used[i]) this.setup.store.setOrder(order.id, "cancelled");
+      else if (epochs[i] !== null && epochs[i] !== BigInt(order.epoch)) this.setup.store.setOrder(order.id, "cancelled", { why: VOID });
       else if (order.deadline < now()) this.setup.store.setOrder(order.id, "expired");
       else waiting.push({ order, signed: batches[i], met: this.holds(batches[i].calls[0]) });
     }
@@ -277,7 +283,7 @@ export class Courier {
       } catch (error) {
         // A price that is met for a moment, or a wallet that is short of coins right now: it goes on waiting.
         if (!(error instanceof Refusal)) this.log(`order ${order.id}: ${short(error)}`);
-        else if (/does not belong/.test(error.message)) this.setup.store.setOrder(order.id, "cancelled", { why: "The account's keys changed or its signatures were voided" });
+        else if (/does not belong/.test(error.message)) this.setup.store.setOrder(order.id, "cancelled", { why: VOID });
         else if (order.why !== error.message) this.setup.store.setOrder(order.id, "waiting", { why: error.message });
       }
     }
@@ -310,42 +316,3 @@ function read<T>(parse: () => T): T {
 }
 
 const short = (error: unknown) => (error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ""}` : String((error as Error)?.message ?? error)).slice(0, 300);
-
-const reasons = [
-  ...accountAbi,
-  ...parseAbi([
-    "error PriceNotReached(uint160 sqrtPriceX96)", "error V4TooLittleReceived(uint256 minAmountOutReceived, uint256 amountReceived)", "error TransactionDeadlinePassed()", "error InsufficientBalance()",
-    "error AllowanceExpired(uint256 deadline)", "error InsufficientAllowance(uint256 amount)", "error NotFeeRecipient(address caller, address recipient)", "error FirstBuyRouteFailed(uint256 received, uint256 minimum)",
-    "error Error(string message)",
-  ]),
-];
-const WORDS: Record<string, string> = {
-  V4TooLittleReceived: "The price moved past your limit",
-  PriceNotReached: "The price is not there yet",
-  TransactionDeadlinePassed: "The trade ran out of time, sign again",
-  FirstBuyRouteFailed: "The price moved before the first buy went through. Try again",
-  NeedsRecoveryKey: "This needs the recovery key",
-  NonceUsed: "This was already carried out",
-  NotTheCourier: "This was signed for another courier",
-  TooEarly: "It is too early for that",
-  NotSigned: "X Layer did not accept the signature",
-  Expired: "The signature has run out, sign again",
-  NotFeeRecipient: "This account does not hold the fees of that coin",
-  InsufficientBalance: "The account does not hold enough",
-  NoContract: "There is no contract at that address",
-};
-
-/** The reason a dry run failed, in words. */
-function explain(error: unknown): string {
-  const found = error instanceof BaseError ? error.walk((cause) => typeof (cause as { data?: unknown }).data === "string" && String((cause as { data?: unknown }).data).startsWith("0x")) : null;
-  const data = (found as { data?: Hex } | null)?.data ?? (/0x[0-9a-f]{8,}/i.exec(short(error))?.[0] as Hex | undefined);
-  if (data && data.length >= 10) {
-    try {
-      const { errorName, args } = decodeErrorResult({ abi: reasons, data });
-      if (errorName === "Error") return `The network refused it: ${String(args?.[0]).slice(0, 120)}`;
-      return WORDS[errorName] ?? `The network refused it: ${errorName}`;
-    } catch { /* a reason we have no words for */ }
-  }
-  if (/insufficient|exceeds the balance|OutOfFund/i.test(short(error))) return "The account does not hold enough OKB";
-  return "This would fail right now, so it was not sent";
-}
