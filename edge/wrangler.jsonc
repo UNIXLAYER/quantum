@@ -1,0 +1,25 @@
+{
+  "name": "unixlayer-quantum",
+  "main": "worker.js",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "courier.unixlayer.fun", "custom_domain": true },
+    { "pattern": "perps.unixlayer.fun", "custom_domain": true }
+  ],
+  // COURIER and PERPS are where the two services run. They are named when this is published:
+  //   wrangler deploy --var COURIER:https://… --var PERPS:https://…
+  "vars": {
+    "COURIER_HOST": "courier.unixlayer.fun",
+    "PERPS_HOST": "perps.unixlayer.fun",
+    "ORIGINS": "https://unixlayer.fun,https://www.unixlayer.fun"
+  },
+  // Per visitor and per Cloudflare location. The services count for themselves as well.
+  "ratelimits": [
+    { "name": "READS", "namespace_id": "19611", "simple": { "limit": 600, "period": 10 } },
+    { "name": "WRITES", "namespace_id": "19612", "simple": { "limit": 240, "period": 60 } }
+  ],
+  // EDGE_KEY is a secret shared with both services: wrangler secret put EDGE_KEY
+  "observability": { "enabled": true }
+}

@@ -1,6 +1,8 @@
-# UNIX quantum accounts
+# UNIX quantum accounts and Quantum Perps
 
 A quantum account is an X Layer account that only post-quantum keys can open. X Layer checks every signature itself, with the two checks it has had since 23 December 2026. On [unixlayer.fun](https://unixlayer.fun), a launchpad on X Layer, one such account does everything: launch a coin, buy, sell, place orders that wait, claim fees, receive dividends, also for the coins that were there before.
+
+**Quantum Perps** is a paper trading tournament that only post-quantum accounts can join. Orders are signed with ML-DSA-65 and filled at once, and every finished position is worked out by a contract, after X Layer has checked the signatures of its trader.
 
 Why now: an ordinary address shows its public key to everybody with its first transaction. No quantum computer that could work out the private key from it exists today, but what is shown cannot be taken back.
 
@@ -41,13 +43,33 @@ domain: name "UNIX Quantum Account", version "1", chainId, verifyingContract = t
 
 **Handing on creator fees.** Only the recovery key can do it, so a stolen device does not cost a creator the income of a coin.
 
+## Quantum Perps
+
+Paper dollars, real prices, and results that nobody has to take on trust. Markets are BTC, ETH and OKB at 500x to 1000x. Everybody starts with 1,000 UNSDT, which is worth nothing and cannot be sent.
+
+**Only post-quantum accounts can join.** `join` looks it up on X Layer: a quantum account from the factory here, or an address that X Layer itself upgraded. An ordinary address is refused.
+
+**A key that can only trade.** Joining puts a second ML-DSA-65 key on record. It signs orders and closes without a prompt, so nobody has to unlock anything while a price moves, and it has no power over the account. The key follows from the daily key, so it is there again on every device.
+
+**Filled at once, worked out on X Layer.** The perps service, called the desk, fills an order off chain about half a second after it was signed. Once the position is finished, the desk hands it to `QuantumPerps`, and the contract
+
+1. has X Layer check the trader's signature under the order, and under the close if the trader closed it
+2. checks the worst entry price the trader agreed to, the times, and that the key was in charge at that moment
+3. works out the payout from the prices with its own arithmetic, and keeps balance and net PnL
+
+The leaderboard is therefore not a table on our server. `entrantsFrom` gives it to anybody, and the site links every finished position to a page that reads it back from X Layer.
+
+**The desk is a quantum account too.** Its post-quantum signature is under every price. It cannot trade for anybody, change an order, or write a result that its prices do not give. A full batch settles thirteen positions with 27 ML-DSA-65 signatures in one transaction.
+
+**No way to change the rules.** The season's start, its end and the desk are fixed when the contract is created. There is no owner. Another season is another contract.
+
 ## What it uses of X Layer
 
 | Part | Address | Used for |
 | --- | --- | --- |
-| ML-DSA-65 check | `0x786c617965720000000000000000000000000100` | every action signed with the daily key |
+| ML-DSA-65 check | `0x786c617965720000000000000000000000000100` | every action signed with the daily key, every order and every close in Quantum Perps |
 | SLH-DSA-SHA2-128s check | `0x786c617965720000000000000000000000000101` | every action signed with the recovery key |
-| EoaPolicy | `0x97cfa1f04861fec1d3093caae908261fbe4e61ae` | recognising addresses that gave up their old key |
+| EoaPolicy | `0x97cfa1f04861fec1d3093caae908261fbe4e61ae` | recognising addresses that gave up their old key, on the site and at the door of Quantum Perps |
 | Network switches | `0x786C617965720000000000000000000000000000` | the scripts here read whether both checks are switched on |
 | X Layer's SDK `xlayer-pqc` 0.1.0 | [okx/xlayer-sdk](https://github.com/okx/xlayer-sdk/tree/main/pqc) | keys, signatures and local checks, in the browser, the courier and the scripts |
 
@@ -61,6 +83,7 @@ The SDK is not on npm, so an unchanged copy lies in `kit/vendor/xlayer-pqc`, tak
 | `QuantumAccount` | filled in at deployment | the code every account runs |
 | `SlhDsaVerifier` | filled in at deployment | checks the recovery key with SHA-256 alone, should the network's check be switched off |
 | `OrderConditions` | filled in at deployment | the conditions that orders start with |
+| `QuantumPerps` | filled in at deployment | the season: who joined, their trading keys, every result, balances and net PnL |
 
 Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`.
 
@@ -82,7 +105,9 @@ npm run verify -- 0x<transaction>
 npm run verify -- --account 0x<account>
 ```
 
-It ends with exit code 1 if anything does not hold. `npm run deploy` rehearses the deployment on the state X Layer has at that moment and sends nothing.
+For a transaction of the desk it also takes every position in it apart: both signatures of its trader, and the payout worked out once more.
+
+It ends with exit code 1 if anything does not hold. `npm run deploy` and `npm run season -- --end <time>` rehearse the deployments on the state X Layer has at that moment and send nothing.
 
 On the site:
 
@@ -92,8 +117,9 @@ On the site:
 4. On a coin page choose Limit, Stop, TP/SL or DCA, and find the order under Quantum
 5. Under Keys, put a new daily key in place with the 24 words. The address stays the same
 6. Open [Exposure](https://unixlayer.fun/exposure) and look up any address
+7. Open the [tournament](https://unixlayer.fun/perps/tournament), register, claim 1,000 UNSDT, trade, and follow the "X Layer" mark beside a finished position
 
-To run all of it on your own computer, `npm run local` starts a copy of X Layer, the courier and a feed. A copy cannot run X Layer's checks, so there a stand-in says yes only to what the SDK has checked first.
+To run all of it on your own computer, `npm run local` starts a copy of X Layer with the contracts on it, a season and the courier. A copy cannot run X Layer's checks, so there a stand-in says yes only to what the SDK has checked first.
 
 ## What it costs
 
@@ -112,7 +138,7 @@ UNIX pays the courier's gas. A trade costs it less than a tenth of a cent, and t
 
 ## What was built when
 
-Built during the event, from 30 December 2026: everything in this repository and the pages for it on the site, which are Quantum, Keys, Receipt, Exposure, moving a wallet in, and the order types on coin pages.
+Built during the event, from 30 December 2026: everything in this repository, the perps market with its tournament, and the pages for both on the site, which are Quantum, Keys, Receipt, Exposure, moving a wallet in, the order types on coin pages, and everything under Perps.
 
 There before: the launchpad itself, with its contracts, its site and its market feed, live on X Layer since 27 December 2026.
 
@@ -123,11 +149,13 @@ There before: the launchpad itself, with its contracts, its site and its market 
 - With the **daily key**: spend what is in the account, and set token approvals that outlive the key. After replacing a stolen key, look for approvals you did not give and take them back. A thief cannot hand on creator fees, and cannot keep the recovery key from replacing the stolen one.
 - With the **24 words**: everything. Whoever sees the paper has both keys.
 - With the **daily key and seven days nobody looks**: ask for new keys, wait, and take over for good. The owner can stop it at any time before, with either key. The wait protects only an owner who looks.
+- With a **trading key**: trade paper dollars in the season, and nothing else. A new one takes its place with one signature of the account.
 - With the **courier's wallet**: hold orders back, or pick a bad moment among those that meet the condition. The worst price is part of what was signed.
 
 **What depends on somebody else**
 
 - Orders depend on the courier's wallet. If that wallet is ever replaced, waiting orders lapse and have to be signed again. Everything else can go through any wallet.
+- The desk of Quantum Perps names the prices. A wrong one stays readable for good, with the millisecond it stands for, and can be held against any exchange. A position that the desk leaves out is missing on X Layer, and only its trader could show the signed order.
 - X Layer can switch its checks off. Without the one for ML-DSA-65 the daily key stops working. The recovery key goes on through `SlhDsaVerifier`, at the higher price above.
 - The page that signs is a web page. Whoever could change it could ask for a signature on something else. Receipts and `npm run verify` show afterwards what was signed, from X Layer alone.
 - The account's key is post-quantum. How X Layer itself orders blocks and bridges funds is not changed by it.
@@ -137,15 +165,17 @@ There before: the launchpad itself, with its contracts, its site and its market 
 - Whoever delivers a batch picks the gas limit. A target that carries on when one of its own inner calls fails can be given too little gas, so that the inner call fails and the batch still counts as carried out. Put what you expect at least into the call itself, as every trade here does.
 - Contracts that send OKB with only 2,300 gas cannot pay an account that exists, because its proxy needs slightly more. The same goes for wallets that insist on a limit of 21,000 gas. Unwrapping WOKB inside the account's own batch works.
 - An account's address follows from the factory and its first two keys. If the same factory ever stood at the same address on another chain, those first keys would open the account there, also if they were replaced here.
+- Nothing on X Layer tells whether two accounts belong to the same person. An account costs nothing, so a season alone is no proof of a person.
 - There was no outside audit. The code was read twice from an attacker's side during the event. What was found is fixed, with tests, or listed here.
 
 ## Where things are
 
 | | |
 | --- | --- |
-| `contracts/` | the account, its factory, the conditions, the fallback check, and their tests |
-| `kit/` | keys from words, digests, signatures, addresses, transactions. The site and the courier use the same files |
-| `courier/` | the service that delivers and keeps orders. Its settings are listed in `Dockerfile` |
-| `scripts/` | the local run, the deployment, the verification |
+| `contracts/` | the account, its factory, the conditions, the fallback check, the perps season, and their tests |
+| `kit/` | keys from words, digests, signatures, addresses, transactions, reading the season, settling positions. The site and the services use the same files |
+| `keep/` | copies what the services write to disk into Postgres, and brings it back when a disk is empty |
+| `courier/` | the service that delivers and keeps orders. Its settings are listed at the top of `courier/src/main.ts` |
+| `scripts/` | the local run, the deployment, opening a season, the verification |
 
 Made by UNIX, [@unixlayer](https://x.com/unixlayer)

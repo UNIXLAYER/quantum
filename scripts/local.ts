@@ -72,6 +72,7 @@ serve(courier, {
 }).listen(PORTS.courier, "127.0.0.1", () => say(`courier on port ${PORTS.courier}`));
 
 const run = (name: string, folder: string, command: string, args: string[], env: Record<string, string>, quiet?: RegExp) => {
+  if (!existsSync(here(folder))) return say(`${name}: not part of this repository, goes on without it`);
   const child = spawn(command, args, { cwd: here(folder), env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => { for (const line of String(part).split("\n")) if (line.trim() && !quiet?.test(line)) say(`${name}: ${line.trim()}`); });
@@ -90,4 +91,4 @@ run("site", "../../web-quantum", "npx", ["vinext", "dev", "--port", String(PORTS
   NEXT_PUBLIC_QUANTUM_PERPS: season.ledger,
   NEXT_PUBLIC_UNIX_PERPS: `http://127.0.0.1:${PORTS.perps}`,
 });
-say(`open http://localhost:${PORTS.site}`);
+if (existsSync(here("../../web-quantum"))) say(`open http://localhost:${PORTS.site}`);
