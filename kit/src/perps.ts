@@ -130,16 +130,19 @@ export const sessionDigest = (account: Address, until: bigint, ledger: Ledger): 
 });
 
 /**
- * The key that signs orders. It follows from the account's daily key, so whoever
- * can open the account has it on every device, and it can do nothing but trade:
- * a page that holds it holds no power over the account itself.
+ * The seed of the key that signs orders. It follows from the account's daily key,
+ * so whoever can open the account has it on every device, and it leads nowhere
+ * back. The key can do nothing but trade: a page that holds it holds no power
+ * over the account itself.
  */
-export function tradingKey(dailySeed: Uint8Array, { chainId, address }: Ledger): QuantumKey {
-  const about = new Uint8Array([...dailySeed, ...hexToBytes(address), ...hexToBytes(toHex(chainId, { size: 32 }))]);
-  return dailyKey(hmac(sha512, stringToBytes("UNIX Quantum Perps trading key"), about).slice(0, 32));
+export function tradingSeed(daily: QuantumKey, { chainId, address }: Ledger): Uint8Array {
+  const about = new Uint8Array([...daily.secretKey, ...hexToBytes(address), ...hexToBytes(toHex(chainId, { size: 32 }))]);
+  return hmac(sha512, stringToBytes("UNIX Quantum Perps trading key"), about).slice(0, 32);
 }
 /** The same for an address without a daily key of ours, such as one that X Layer upgraded. */
 export const randomTradingSeed = (): Uint8Array => crypto.getRandomValues(new Uint8Array(32));
+/** ML-DSA-65, like a daily key. */
+export const tradingKey = (seed: Uint8Array): QuantumKey => dailyKey(seed);
 
 export const signInstruction = (key: QuantumKey, digest: Hex): Hex => toHex(signDigest(key, digest));
 export const isInstruction = (publicKey: Hex, digest: Hex, signature: Hex): boolean => isSigned(DAILY, publicKey, digest, signature);

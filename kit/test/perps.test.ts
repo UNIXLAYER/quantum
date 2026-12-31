@@ -5,7 +5,7 @@ import { accountAddress, approve, delivery, factoryAbi, type Call, type Deployme
 import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../src/keys.ts";
 import {
   DOLLAR, END_CEILING, END_CLOSED, END_LIQUIDATED, INVITE_BONUS, PRICE_UNIT, START_BALANCE, closeDigest, joinCall, marketName, orderNonce, payoutOf, perpsAbi, positionOf, settleCall,
-  signInstruction, tradingKey, type Ledger, type PerpsEnd, type PerpsOrder, type PerpsResult,
+  signInstruction, tradingKey, tradingSeed, type Ledger, type PerpsEnd, type PerpsOrder, type PerpsResult,
 } from "../src/perps.ts";
 import { artifact } from "./chain.ts";
 import { COURIER, client, cost, gas, ok, readGasPrice, reason, simulateBlocks, type Result, type Step } from "./xlayer.ts";
@@ -29,7 +29,7 @@ function person() {
   const phrase = newPhrase();
   const daily = dailyKey(dailySeed(phrase));
   const keys = { dailyKeyHash: keyHash(daily), recoveryKeyHash: keyHash(recoveryKey(phrase)) };
-  return { daily, keys, account: accountAddress(accounts, keys), trading: tradingKey(dailySeed(phrase), ledger) };
+  return { daily, keys, account: accountAddress(accounts, keys), trading: tradingKey(tradingSeed(daily, ledger)) };
 }
 type Person = ReturnType<typeof person>;
 const [desk, ana, budi] = [person(), person(), person()];
