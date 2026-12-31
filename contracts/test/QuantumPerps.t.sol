@@ -308,7 +308,7 @@ contract QuantumPerpsTest is Base {
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "not on offer");
         (order.leverage, order.ceiling) = (1000, 4);
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "not on offer");
-        (order.ceiling, order.market) = (5, "UNIX");
+        (order.ceiling, order.market) = (5, "SOL");
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "not on offer");
         (order.market, order.collateral) = ("OKB", 4_999_999);
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "not on offer");
@@ -317,6 +317,36 @@ contract QuantumPerpsTest is Base {
         order.account = address(budi.account);
         tradingKey[order.account] = _keyOf("budi");
         _refused(_result(order, BTC, BTC, QuantumPerps.End.Closed), "not in the season");
+    }
+
+    /// Its price has fourteen decimals: 0.0000205 dollars here.
+    function test_UnixHasLimitsOfItsOwn() public {
+        _begin();
+        uint128 price = 2_050_000_000;
+        QuantumPerps.Order memory order = _order(ana, true, 10, 2, 50e6);
+        order.market = "UNIX";
+        order.collateral = 50e6 + 1;
+        _refused(_result(order, price, price, QuantumPerps.End.Closed), "not on offer");
+        order.collateral = 5e6 - 1;
+        _refused(_result(order, price, price, QuantumPerps.End.Closed), "not on offer");
+        (order.collateral, order.leverage) = (50e6, 11);
+        _refused(_result(order, price, price, QuantumPerps.End.Closed), "not on offer");
+        order.leverage = 1;
+        _refused(_result(order, price, price, QuantumPerps.End.Closed), "not on offer");
+        (order.leverage, order.ceiling) = (10, 3);
+        _refused(_result(order, price, price, QuantumPerps.End.Closed), "not on offer");
+        order.ceiling = 2;
+        // 5% up at 10x: half of the stake, less 0.05 for the fee and 0.10 for both sides of the spread.
+        _settle(_result(order, price, price * 105 / 100, QuantumPerps.End.Closed));
+        (uint256 payout,) = perps.payoutOf(true, 10, 2, 50e6, price, price * 105 / 100);
+        assertEq(payout, 74_845_010);
+        assertEq(perps.balanceOf(address(ana.account)), 1_000e6 + payout - 50e6);
+        // A tenth down takes all of it, and a tenth up doubles it at most.
+        order.nonce++;
+        _settle(_result(order, price, price * 90 / 100, QuantumPerps.End.Liquidated));
+        order.nonce++;
+        _settle(_result(order, price, price * 111 / 100, QuantumPerps.End.Ceiling));
+        assertEq(perps.balanceOf(address(ana.account)), 1_000e6 + payout - 50e6);
     }
 
     function test_ALimitHolds() public {
@@ -477,7 +507,7 @@ contract QuantumPerpsTest is Base {
         uint64 entry,
         uint64 exit
     ) public view {
-        uint256 size = bound(leverage, 500, 1000);
+        uint256 size = bound(leverage, 2, 1000);
         uint256 stake = bound(collateral, 5e6, 1e15);
         (uint256 payout, QuantumPerps.End line) =
             perps.payoutOf(long, size, 10, stake, bound(entry, 1, type(uint64).max), bound(exit, 1, type(uint64).max));

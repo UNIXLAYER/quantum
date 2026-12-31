@@ -20,7 +20,7 @@ import {
 import { NETWORK } from "../courier/src/config.ts";
 import { accountAbi, accountAddress, approve, delivery, factoryAbi, type Call } from "../kit/src/account.ts";
 import { DAILY, dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, type QuantumKey } from "../kit/src/keys.ts";
-import { DOLLAR, END_CLOSED, PRICE_UNIT, START_BALANCE, closeDigest, joinCall, orderNonce, payoutOf, perpsAbi, positionOf, settleCall, signInstruction, tradingKey, tradingSeed, type Ledger, type PerpsOrder, type PerpsResult } from "../kit/src/perps.ts";
+import { DOLLAR, END_CLOSED, START_BALANCE, closeDigest, joinCall, orderNonce, payoutOf, perpsAbi, positionOf, priceUnit, settleCall, signInstruction, tradingKey, tradingSeed, type Ledger, type PerpsOrder, type PerpsResult } from "../kit/src/perps.ts";
 import { asReleased, at, build, checklist, codeOf, here, isBuilt, said, say, sender, simulate, size, sourcesOf, spentOn, stop, type Step } from "./release.ts";
 
 const { values: options } = parseArgs({
@@ -90,7 +90,7 @@ const trader = person(newPhrase()), trading = tradingKey(tradingSeed(trader.dail
 const by = (who: Person, call: Call, epoch = 0n, isNew = false): Step => ({ from: stranger, ...delivery([call], approve(who.daily, { chainId: NETWORK.chainId, account: who.account, calls: [call], deadline: now + 600n, epoch }), who.account, isNew ? { factory, keys: who.keys } : undefined) });
 const deskEpoch = deskExists ? await chain.readContract({ address: desk.account, abi: accountAbi, functionName: "epochOf", args: [DAILY] }) : 0n;
 
-const signedAt = now * 1_000n - 20_000n, entry = 88_000n * PRICE_UNIT, exit = 88_044n * PRICE_UNIT;
+const signedAt = now * 1_000n - 20_000n, entry = 88_000n * priceUnit("BTC"), exit = 88_044n * priceUnit("BTC");
 const order: PerpsOrder = { account: trader.account, market: "BTC", long: true, leverage: 1_000, ceiling: 10, collateral: 100n * DOLLAR, limit: 0n, signedAt, nonce: orderNonce() };
 const position = positionOf(order, ledger), closedAt = signedAt + 9_000n;
 const result: PerpsResult = {

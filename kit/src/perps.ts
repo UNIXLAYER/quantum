@@ -52,9 +52,11 @@ export const perpsAbi = parseAbi([
   "error NotStored()",
 ]);
 
-/** Paper dollars have six decimals, index prices eight. */
+/** Paper dollars have six decimals. */
 export const DOLLAR = 10n ** 6n;
-export const PRICE_UNIT = 10n ** 8n;
+/** Index prices are whole numbers with eight decimals, and with fourteen for $UNIX, whose price begins far behind the point. */
+export const priceDecimals = (market: string): number => (market === "UNIX" ? 14 : 8);
+export const priceUnit = (market: string): bigint => 10n ** BigInt(priceDecimals(market));
 export const START_BALANCE = 1_000n * DOLLAR;
 export const INVITE_BONUS = 50n * DOLLAR;
 export const INVITES_PAID = 20;

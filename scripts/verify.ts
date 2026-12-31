@@ -21,7 +21,7 @@ import { NETWORK, type QuantumContracts } from "../courier/src/config.ts";
 import { accountAbi, accountAddress, executeDigest, factoryAbi, type Approval, type Call, type FirstKeys } from "../kit/src/account.ts";
 import { DAILY, RECOVERY, isSigned, networkCheck, type KeyKind } from "../kit/src/keys.ts";
 import { readTradingKeys } from "../kit/src/ledger.ts";
-import { closeDigest, payoutOf, perpsAbi, positionOf, resultsIn, type Ledger } from "../kit/src/perps.ts";
+import { closeDigest, payoutOf, perpsAbi, positionOf, priceDecimals, resultsIn, type Ledger } from "../kit/src/perps.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -156,7 +156,7 @@ async function checkSettled(call: Call, logs: Parameters<typeof parseEventLogs>[
     row("Position", position);
     row("Trader", order.account);
     row("Order", `${order.long ? "long" : "short"} ${order.market} ${order.leverage}x with ${dollars(order.collateral)}, ceiling ${order.ceiling}x`);
-    row("Result", `from ${formatUnits(entry, 8)} to ${formatUnits(exit, 8)}, ${ENDS[end]}, paid ${dollars(noted?.payout ?? 0n)}`);
+    row("Result", `from ${formatUnits(entry, priceDecimals(order.market))} to ${formatUnits(exit, priceDecimals(order.market))}, ${ENDS[end]}, paid ${dollars(noted?.payout ?? 0n)}`);
     const signed = [{ what: "order", key: orderKey, digest: position, signature: orderSignature }, ...(close ? [{ what: "close", key: close.key, digest: closeDigest(position, close.signedAt, ledger), signature: close.signature }] : [])];
     for (const { what, key, digest, signature } of signed) {
       const { publicKey } = known[key];

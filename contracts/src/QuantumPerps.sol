@@ -51,7 +51,8 @@ contract QuantumPerps {
         uint256 nonce;
     }
 
-    /// A finished position. Times are in milliseconds, prices are index prices with eight decimals.
+    /// A finished position. Times are in milliseconds, prices are index prices with eight decimals, and with fourteen for
+    /// $UNIX. The payout only depends on how the two compare.
     struct Result {
         Order order;
         uint256 orderKey;
@@ -102,6 +103,11 @@ contract QuantumPerps {
     uint256 public constant MIN_LEVERAGE = 500;
     uint256 public constant MAX_LEVERAGE = 1000;
     uint256 public constant MIN_COLLATERAL = 5e6;
+    /// $UNIX has a price from one pool, which little money moves. A position in it is small and pays double at most.
+    uint256 public constant UNIX_MIN_LEVERAGE = 2;
+    uint256 public constant UNIX_MAX_LEVERAGE = 10;
+    uint256 public constant UNIX_CEILING = 2;
+    uint256 public constant UNIX_MAX_COLLATERAL = 50e6;
     /// Of the position's size, in ten-thousandths: the fee at the open, and the spread on each side of the index price.
     uint256 private constant FEE = 1;
     uint256 private constant SPREAD = 1;
@@ -355,10 +361,15 @@ contract QuantumPerps {
 
     function _offered(Order calldata order) private pure returns (bool) {
         bytes32 market = order.market;
+        uint256 leverage = order.leverage;
         uint256 ceiling = order.ceiling;
-        return (market == "BTC" || market == "ETH" || market == "OKB") && order.leverage >= MIN_LEVERAGE
-            && order.leverage <= MAX_LEVERAGE && (ceiling == 2 || ceiling == 3 || ceiling == 5 || ceiling == 10)
-            && order.collateral >= MIN_COLLATERAL;
+        if (order.collateral < MIN_COLLATERAL) return false;
+        if (market == "UNIX") {
+            return leverage >= UNIX_MIN_LEVERAGE && leverage <= UNIX_MAX_LEVERAGE && ceiling == UNIX_CEILING
+                && order.collateral <= UNIX_MAX_COLLATERAL;
+        }
+        return (market == "BTC" || market == "ETH" || market == "OKB") && leverage >= MIN_LEVERAGE
+            && leverage <= MAX_LEVERAGE && (ceiling == 2 || ceiling == 3 || ceiling == 5 || ceiling == 10);
     }
 
     function _within(Order calldata order, uint256 entry) private pure returns (bool) {

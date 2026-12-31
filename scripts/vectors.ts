@@ -14,7 +14,13 @@ if (process.argv[2] === "payouts") {
   let seed = 20_261_231;
   const random = () => (seed = (seed * 48_271) % 2_147_483_647) / 2_147_483_647;
   const pick = <T>(from: readonly T[]) => from[Math.floor(random() * from.length)];
-  const rows = Array.from({ length: 400 }, () => {
+  const rows = Array.from({ length: 400 }, (_, i) => {
+    // The last hundred are in $UNIX, with its small leverage and its large moves.
+    if (i >= 300) {
+      const order = { long: random() < 0.5, leverage: 2 + Math.floor(random() * 9), ceiling: 2, collateral: BigInt(5_000_000 + Math.floor(random() * 45_000_000)) };
+      const entry = BigInt(Math.floor(2_050_000_000 * (0.5 + random() * 4))), exit = BigInt(Math.floor(Number(entry) * (1 + (random() - 0.4) * pick([0.01, 0.1, 0.8]))));
+      return { ...order, entry, exit, ...payoutOf(order, entry, exit) };
+    }
     const order = { long: random() < 0.5, leverage: 500 + Math.floor(random() * 501), ceiling: pick([2, 3, 5, 10]), collateral: BigInt(5_000_000 + Math.floor(random() * 995_000_000)) };
     const entry = BigInt(Math.floor(pick([8_800_000_000_000, 296_000_000_000, 8_950_000_000]) * (0.8 + random() * 0.4)));
     // From far beyond the ceiling to far beyond the liquidation, and most of it in between.

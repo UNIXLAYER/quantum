@@ -4,7 +4,7 @@ import { concatHex, decodeErrorResult, decodeEventLog, decodeFunctionResult, enc
 import { accountAddress, approve, delivery, factoryAbi, type Call, type Deployment } from "../src/account.ts";
 import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../src/keys.ts";
 import {
-  DOLLAR, END_CEILING, END_CLOSED, END_LIQUIDATED, INVITE_BONUS, PRICE_UNIT, START_BALANCE, closeDigest, joinCall, marketName, orderNonce, payoutOf, perpsAbi, positionOf, settleCall,
+  DOLLAR, END_CEILING, END_CLOSED, END_LIQUIDATED, INVITE_BONUS, START_BALANCE, closeDigest, joinCall, marketName, orderNonce, payoutOf, perpsAbi, positionOf, priceUnit, settleCall,
   signInstruction, tradingKey, tradingSeed, type Ledger, type PerpsEnd, type PerpsOrder, type PerpsResult,
 } from "../src/perps.ts";
 import { artifact } from "./chain.ts";
@@ -23,7 +23,7 @@ const UPGRADED: Address = "0xe0dcdc237a3297835dc4cd28f88bc7bf767faf37";
 /** X Layer does not even simulate a transaction by an old key that was given up. So its account passes a call on here, as it would after checking its new key. */
 const PASS_ON = concatHex(["0x363d3d373d3d3d363d3d73", ledger.address, "0x5af13d82803e903d91602c57fd5bf3"]);
 const ORDINARY: Address = "0x2b74d64d4001C0a2fe42220C3B40b198Ac43Ea33";
-const BTC = 88_000n * PRICE_UNIT;
+const UNIT = priceUnit("BTC"), BTC = 88_000n * UNIT;
 
 function person() {
   const phrase = newPhrase();
@@ -98,10 +98,10 @@ test("everybody joins with a post-quantum signature, and nobody without one", as
 
 test("X Layer works out finished positions from what the traders signed", async (t) => {
   const results = [
-    finished(ana, { collateral: 100n * DOLLAR }, BTC + 44n * PRICE_UNIT, END_CLOSED),
-    finished(budi, { long: false, leverage: 500, ceiling: 2 }, BTC - 400n * PRICE_UNIT, END_CEILING),
-    finished(ana, { collateral: 250n * DOLLAR }, BTC - 90n * PRICE_UNIT, END_LIQUIDATED),
-    finished(budi, { long: false, leverage: 750, ceiling: 5, collateral: 40n * DOLLAR, limit: BTC - 9n * PRICE_UNIT }, BTC + 21n * PRICE_UNIT, END_CLOSED),
+    finished(ana, { collateral: 100n * DOLLAR }, BTC + 44n * UNIT, END_CLOSED),
+    finished(budi, { long: false, leverage: 500, ceiling: 2 }, BTC - 400n * UNIT, END_CEILING),
+    finished(ana, { collateral: 250n * DOLLAR }, BTC - 90n * UNIT, END_LIQUIDATED),
+    finished(budi, { long: false, leverage: 750, ceiling: 5, collateral: 40n * DOLLAR, limit: BTC - 9n * UNIT }, BTC + 21n * UNIT, END_CLOSED),
   ];
   const [done, anaRow, budiRow, again] = await season(() => [by(desk, settleCall(ledger, results)), readEntrant(ana), readEntrant(budi), by(desk, settleCall(ledger, [results[0]]))]);
   ok(done);
@@ -122,7 +122,7 @@ test("X Layer works out finished positions from what the traders signed", async 
 });
 
 test("X Layer refuses what the trader did not sign and what the prices do not give", async (t) => {
-  const good = finished(ana, {}, BTC + 44n * PRICE_UNIT, END_CLOSED);
+  const good = finished(ana, {}, BTC + 44n * UNIT, END_CLOSED);
   const flipped = (hex: Hex) => { const at = 2 + 2 * Math.floor(Math.random() * 3_309); return `${hex.slice(0, at)}${(parseInt(hex.slice(at, at + 2), 16) ^ 1).toString(16).padStart(2, "0")}${hex.slice(at + 2)}` as Hex; };
   const bad: [string, PerpsResult, Person?][] = [
     ["order not signed", { ...good, orderSignature: flipped(good.orderSignature) }],
@@ -146,7 +146,7 @@ test("X Layer refuses what the trader did not sign and what the prices do not gi
 });
 
 test("what a batch costs", async (t) => {
-  const many = Array.from({ length: 14 }, (_, i) => finished(i % 2 ? ana : budi, { collateral: 5n * DOLLAR }, BTC + BigInt(i) * PRICE_UNIT, END_CLOSED));
+  const many = Array.from({ length: 14 }, (_, i) => finished(i % 2 ? ana : budi, { collateral: 5n * DOLLAR }, BTC + BigInt(i) * UNIT, END_CLOSED));
   const [one, all] = await season(() => [by(desk, settleCall(ledger, many.slice(0, 1))), by(desk, settleCall(ledger, many.slice(1)))]);
   [one, all].forEach(ok);
   t.diagnostic(`one position: ${cost(one)}`);
