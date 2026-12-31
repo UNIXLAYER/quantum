@@ -7,7 +7,7 @@
 // come from three places. Secrets are never part of it: they are set where the service runs. CONTRACTS names another
 // file with the deployed contracts, to try it on the local copy. The season in that file is the one the perps service runs,
 // and COURIER_URL tells it on the server where the courier is.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +36,8 @@ for (const [from, name] of FILES[service]) {
   if (!existsSync(from)) stop(`${from} is missing${/deployments/.test(from) ? ": the contracts are not deployed yet" : ""}`);
   cpSync(from, join(to, name), { recursive: true, filter: (path) => !/\.(sqlite|test\.ts|test\.mjs)|node_modules|\.env/.test(path) });
 }
+// The service runs as somebody else there, and a file with contracts may come from a private folder.
+chmodSync(join(to, "quantum/deployments/196.json"), 0o644);
 writeFileSync(join(to, "web-package.json"), JSON.stringify({ type: "module" }));
 if (service === "perps") cpSync(join(to, "web-package.json"), join(to, "web/package.json"));
 rmSync(join(to, "web-package.json"));
