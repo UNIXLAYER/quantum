@@ -8,7 +8,7 @@ import {
   signInstruction, tradingKey, tradingSeed, type Ledger, type PerpsEnd, type PerpsOrder, type PerpsResult,
 } from "../src/perps.ts";
 import { artifact } from "./chain.ts";
-import { COURIER, client, cost, gas, ok, readGasPrice, reason, simulateBlocks, type Result, type Step } from "./xlayer.ts";
+import { COURIER, client, cost, gas, ok, readGasPrice, reason, simulateBlocks, upgradedAddress, type Result, type Step } from "./xlayer.ts";
 
 /**
  * A season of Quantum Perps on the real X Layer: its own ML-DSA-65 check answers
@@ -18,8 +18,8 @@ import { COURIER, client, cost, gas, ok, readGasPrice, reason, simulateBlocks, t
 const factory = getContractAddress({ from: COURIER, nonce: 0n });
 const accounts: Deployment = { chainId: 196, factory, implementation: getContractAddress({ from: factory, nonce: 2n }) };
 const ledger: Ledger = { chainId: 196, address: getContractAddress({ from: COURIER, nonce: 1n }) };
-/** An address that gave up its old key through OKX's upgrade, and one that did not. */
-const UPGRADED: Address = "0xe0dcdc237a3297835dc4cd28f88bc7bf767faf37";
+/** An address that gave up its old key through OKX's upgrade, if there is one right now, and one that did not. */
+let upgraded: Address | null = null;
 /** X Layer does not even simulate a transaction by an old key that was given up. So its account passes a call on here, as it would after checking its new key. */
 const PASS_ON = concatHex(["0x363d3d373d3d3d363d3d73", ledger.address, "0x5af13d82803e903d91602c57fd5bf3"]);
 const ORDINARY: Address = "0x2b74d64d4001C0a2fe42220C3B40b198Ac43Ea33";
@@ -66,13 +66,13 @@ async function season(steps: () => Step[]): Promise<Result[]> {
         { to: factory, data: encodeFunctionData({ abi: factoryAbi, functionName: "create", args: [desk.keys.dailyKeyHash, desk.keys.recoveryKeyHash] }) },
         by(ana, joinCall(ledger, publicKey(ana), null), true),
         by(budi, joinCall(ledger, publicKey(budi), ana.account), true),
-        { to: UPGRADED, data: joinCall(ledger, publicKey(ana), null).data },
         { from: ORDINARY, to: ledger.address, data: joinCall(ledger, publicKey(ana), null).data },
+        ...(upgraded ? [{ to: upgraded, data: joinCall(ledger, publicKey(ana), null).data }] : []),
       ],
     },
     { time: now, steps: steps() },
-  ], { [ORDINARY]: 10n ** 18n }, { [UPGRADED]: PASS_ON });
-  first.slice(0, 6).forEach(ok);
+  ], { [ORDINARY]: 10n ** 18n }, upgraded ? { [upgraded]: PASS_ON } : {});
+  first.slice(0, 5).forEach(ok);
   joined = first;
   return second;
 }
@@ -83,17 +83,19 @@ const settled = (result: Result) => result.logs.filter((log) => log.address.toLo
 const readEntrant = (who: Person): Step => ({ to: ledger.address, data: encodeFunctionData({ abi: perpsAbi, functionName: "entrantOf", args: [who.account] }) });
 const entrant = (result: Result) => decodeFunctionResult({ abi: perpsAbi, functionName: "entrantOf", data: result.returnData });
 
-before(async () => { await readGasPrice(); now = (await client.getBlock()).timestamp + 60n; });
+before(async () => { [, upgraded] = await Promise.all([readGasPrice(), upgradedAddress()]); now = (await client.getBlock()).timestamp + 60n; });
 
 test("everybody joins with a post-quantum signature, and nobody without one", async (t) => {
   const [anaNow, budiNow] = (await season(() => [readEntrant(ana), readEntrant(budi)])).map(entrant);
   assert.deepEqual([anaNow.balance, anaNow.net, anaNow.number, anaNow.invited], [START_BALANCE + INVITE_BONUS, 0n, 1, 1]);
   assert.deepEqual([budiNow.balance, budiNow.net, budiNow.number, budiNow.inviter], [START_BALANCE, 0n, 2, ana.account]);
-  const refused = why(joined[6]);
+  const refused = why(joined[5]);
   assert.equal(refused.errorName, "NotPostQuantum");
   t.diagnostic(`the season itself: ${cost(joined[1])}`);
   t.diagnostic(`creating an account and joining: ${cost(joined[3])}`);
-  t.diagnostic(`an address upgraded through OKX joins as itself: ${cost(joined[5])}`);
+  if (!upgraded) return t.diagnostic("no address is upgraded through OKX right now, so none could join");
+  ok(joined[6]);
+  t.diagnostic(`an address upgraded through OKX joins as itself: ${cost(joined[6])}`);
 });
 
 test("X Layer works out finished positions from what the traders signed", async (t) => {

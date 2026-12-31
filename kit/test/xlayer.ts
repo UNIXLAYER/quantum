@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createPublicClient, defineChain, formatEther, http, parseEther, toHex, type Address, type Hex } from "viem";
+import { createPublicClient, defineChain, formatEther, getAddress, http, parseAbi, parseEther, toHex, type Address, type Hex } from "viem";
 import type { Transaction } from "../src/account.ts";
 
 /**
@@ -36,6 +36,30 @@ export const gas = (result: Result) => Number(result.gasUsed);
 /** Why a call failed, as its contract put it. */
 export const reason = ({ status, returnData, error }: Result) => (status === "0x1" ? "went through" : error?.data ?? returnData);
 export const ok = (result: Result) => assert.equal(result.status, "0x1", `${result.error?.message} ${reason(result)}`);
+
+const UPGRADES: Address = "0x97cfa1f04861fec1d3093caae908261fbe4e61ae";
+/** The entry X Layer writes when an address is upgraded. */
+const UPGRADED: Hex = "0x9f2eec72ebfa4a773c5f04dcd4148775e2e453b11c344d5eaf7b4bec1539b641";
+const upgradesAbi = parseAbi(["function isEoaSignDisabled(address account) view returns (bool)"]);
+/**
+ * An address that gave up its old key through OKX's upgrade and has not taken that back. People do so within minutes,
+ * so one is looked up each time: the newest entries of X Layer's list first, then the question itself.
+ */
+export async function upgradedAddress(): Promise<Address | null> {
+  const list = createPublicClient({ chain, transport: http("https://rpc.xlayer.tech", { timeout: 15_000, retryCount: 2, retryDelay: 500 }) });
+  const head = await list.getBlockNumber(), seen = new Set<string>();
+  for (let back = 0n; back < 20_000n; back += 400n) {
+    const spans = await Promise.all([0n, 100n, 200n, 300n].map((step) => list.getLogs({ address: UPGRADES, fromBlock: head - back - step - 99n, toBlock: head - back - step }).catch(() => [])));
+    for (const { topics: [topic, account] } of spans.flat().reverse()) {
+      if (topic !== UPGRADED || !account || seen.has(account)) continue;
+      seen.add(account);
+      const address = getAddress(`0x${account.slice(26)}`);
+      if (await client.readContract({ address: UPGRADES, abi: upgradesAbi, functionName: "isEoaSignDisabled", args: [address] })) return address;
+    }
+  }
+  return null;
+}
+
 let gasPrice = 0n;
 export const readGasPrice = async () => { gasPrice = await client.getGasPrice(); };
 export const cost = (result: Result) => `${gas(result).toLocaleString("en-US")} gas, ${formatEther(BigInt(result.gasUsed) * gasPrice)} OKB`;
