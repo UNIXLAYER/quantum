@@ -22,9 +22,10 @@ interface IUpgradedAddresses {
 ///
 ///         The desk cannot trade for anybody, change an order, or write a result that its prices do not give. A market
 ///         order only counts if it was filled within a minute after its signature, and a close if it was carried out within
-///         a minute. What the desk still could do is name a wrong price, pass over a liquidation or leave a position out.
-///         Every price is written down here with its second, so it can be held against the markets. Of a position that was
-///         left out only the trader knows, who has the signed order.
+///         a minute. What the desk still could do is name a wrong price, pass over a liquidation, or leave out a position,
+///         a close or a cancellation. And together with a trader it could write down a position afterwards, once it knew
+///         how it would end. Every price is written down here with its second, so it can be held against the markets. Of
+///         something that was left out only the trader knows, who has what was signed.
 ///
 ///         No owner and no way to change the rules. The paper dollars are worth nothing and cannot be sent.
 contract QuantumPerps {

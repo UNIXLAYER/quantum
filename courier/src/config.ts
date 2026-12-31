@@ -68,7 +68,7 @@ export const LIMITS: Limits = {
   perDay: 40_000_000_000_000_000n,
   dailyOrderWei: 30_000_000_000_000_000n,
   dailyRecoveryWei: 10_000_000_000_000_000n,
-  dailyTrustedWei: 50_000_000_000_000_000n,
+  dailyTrustedWei: 200_000_000_000_000_000n, // some 30,000 results of the tournament
   recoveriesPerAccount: 20,
   recoveriesPerCaller: 40,
   triesPerAccount: 20,
