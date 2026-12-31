@@ -108,7 +108,7 @@ Measured on 31 December 2026 by simulation on the live state of X Layer, at the 
 | Handing on fee rights with the recovery key | 345,380 | 0.0000069 |
 | The recovery key's check as a contract, without the network's | 1,111,511 | 0.000022 |
 
-UNIX pays the courier's gas. A trade costs it well under a tenth of a cent, and trades from quantum accounts pay the same trading tax as all others, of which UNIX keeps its usual share. The courier has a budget per caller and per day, so nobody can empty it.
+UNIX pays the courier's gas. A trade costs it less than a tenth of a cent, and trades from quantum accounts pay the same trading tax as all others, of which UNIX keeps its usual share. The courier has a budget per caller and per day, so nobody can empty it.
 
 ## What was built when
 
@@ -120,7 +120,7 @@ There before: the launchpad itself, with its contracts, its site and its market 
 
 **What a thief can do**
 
-- With the **daily key**: spend what is in the account, and set token approvals that outlive the key. After replacing a stolen key, look for approvals you did not give and take them back. A thief cannot hand on creator fees or lock out the recovery key.
+- With the **daily key**: spend what is in the account, and set token approvals that outlive the key. After replacing a stolen key, look for approvals you did not give and take them back. A thief cannot hand on creator fees, and cannot keep the recovery key from replacing the stolen one.
 - With the **24 words**: everything. Whoever sees the paper has both keys.
 - With the **daily key and seven days nobody looks**: ask for new keys, wait, and take over for good. The owner can stop it at any time before, with either key. The wait protects only an owner who looks.
 - With the **courier's wallet**: hold orders back, or pick a bad moment among those that meet the condition. The worst price is part of what was signed.
