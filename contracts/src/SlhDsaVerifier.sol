@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.35;
 
 /// @title SLH-DSA-SHA2-128s (FIPS 205) as a contract
 /// @notice Checks a signature over a 32 byte message, pure and with an empty context, exactly like X Layer's own check

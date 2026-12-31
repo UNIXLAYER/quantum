@@ -7,8 +7,8 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
-import { accountAbi, accountAddress, approve, delivery, factoryAbi, fromWire, messageDigest, signMessageHash, toWire, executeDigest, type Call, type Deployment } from "../src/account.ts";
-import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../src/keys.ts";
+import { ANYBODY, accountAbi, accountAddress, approve, delivery, factoryAbi, fromWire, messageDigest, signMessageHash, toWire, executeDigest, type Call, type Deployment } from "../src/account.ts";
+import { DAILY, RECOVERY, dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, type KeyKind } from "../src/keys.ts";
 import { artifact, now } from "./chain.ts";
 
 /**
@@ -37,7 +37,7 @@ async function send(transaction: { to: Address; data: Hex; value?: bigint }) {
   assert.equal(receipt.status, "success");
   return receipt;
 }
-const epoch = () => client.readContract({ address: account, abi: accountAbi, functionName: "epoch" });
+const epoch = (key: KeyKind = RECOVERY) => client.readContract({ address: account, abi: accountAbi, functionName: "epochOf", args: [key] });
 
 before(async () => {
   node = spawn("anvil", ["--port", String(PORT), "--silent"], { stdio: "ignore" });
@@ -67,21 +67,26 @@ test("the first signed action creates the account", async () => {
   assert.equal(await client.getBalance({ address: account }), parseEther("0.75"));
 });
 
-test("the kit and the contract agree on what is signed", async () => {
+/** Asks the contract what each key has to sign, and works out the same here. */
+async function agreeOnDigests() {
   const calls: Call[] = [
     { target: getAddress(toHex(crypto.getRandomValues(new Uint8Array(20)))), value: 123n, data: "0x" },
     { target: account, value: 0n, data: toHex(crypto.getRandomValues(new Uint8Array(333))) },
   ];
-  for (const some of [[], calls.slice(0, 1), calls]) {
-    const terms = { nonce: 2n ** 255n + 7n, deadline: now() + 5n };
-    assert.equal(
-      executeDigest({ chainId: chain.id, account, calls: some, ...terms, epoch: await epoch() }),
-      await client.readContract({ address: account, abi: accountAbi, functionName: "executeDigest", args: [some, terms.nonce, terms.deadline] }),
-    );
+  for (const key of [DAILY, RECOVERY] as const) {
+    for (const some of [[], calls.slice(0, 1), calls]) {
+      const terms = { nonce: 2n ** 255n + 7n, deadline: now() + 5n, courier: some.length ? courier.address : ANYBODY };
+      assert.equal(
+        executeDigest({ chainId: chain.id, account, calls: some, ...terms, epoch: await epoch(key) }),
+        await client.readContract({ address: account, abi: accountAbi, functionName: "executeDigest", args: [key, some, terms.nonce, terms.deadline, terms.courier] }),
+      );
+    }
+    const hash = keccak256("0x1234");
+    assert.equal(messageDigest({ chainId: chain.id, account, hash, epoch: await epoch(key) }), await client.readContract({ address: account, abi: accountAbi, functionName: "messageDigest", args: [key, hash] }));
   }
-  const hash = keccak256("0x1234");
-  assert.equal(messageDigest({ chainId: chain.id, account, hash, epoch: await epoch() }), await client.readContract({ address: account, abi: accountAbi, functionName: "messageDigest", args: [hash] }));
-});
+}
+
+test("the kit and the contract agree on what is signed", agreeOnDigests);
 
 test("signed calls survive the trip as JSON", async () => {
   const calls: Call[] = [{ target: courier.address, value: 1n, data: "0x" }];
@@ -89,9 +94,17 @@ test("signed calls survive the trip as JSON", async () => {
   const again = fromWire(JSON.parse(JSON.stringify(toWire({ calls, approval }))));
   assert.deepEqual(again, { calls, approval });
   await send(delivery(again.calls, again.approval, account));
-  for (const broken of [null, {}, { calls: {}, approval }, { calls: [{ target: "0x12", value: "1", data: "0x" }], approval: toWire({ calls, approval }).approval }, { ...toWire({ calls, approval }), approval: { ...toWire({ calls, approval }).approval, nonce: "-1" } }]) {
+  for (const broken of [null, {}, { calls: {}, approval }, { calls: [{ target: "0x12", value: "1", data: "0x" }], approval: toWire({ calls, approval }).approval }, { ...toWire({ calls, approval }), approval: { ...toWire({ calls, approval }).approval, nonce: "-1" } }, { ...toWire({ calls, approval }), approval: { ...toWire({ calls, approval }).approval, courier: undefined } }]) {
     assert.throws(() => fromWire(broken));
   }
+});
+
+test("calls signed for one courier are carried by nobody else", async () => {
+  const calls: Call[] = [{ target: courier.address, value: 1n, data: "0x" }];
+  const terms = { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: await epoch() };
+  const forSomebodyElse = approve(recovery, { ...terms, courier: getAddress("0x00000000000000000000000000000000000c0c0c") });
+  await assert.rejects(client.call({ account: courier, ...delivery(calls, forSomebodyElse, account) }), new RegExp(`NotTheCourier|${toFunctionSelector("NotTheCourier(address)")}`));
+  await send(delivery(calls, approve(recovery, { ...terms, courier: courier.address }), account));
 });
 
 test("a message signed by the account holds, and only that message", async () => {
@@ -105,22 +118,27 @@ test("a message signed by the account holds, and only that message", async () =>
 test("the recovery key moves the account to the next daily key", async () => {
   const next = keyHash(dailyKey(dailySeed(phrase, 1)));
   const calls: Call[] = [{ target: account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "replaceDailyKey", args: [next] }) }];
-  const before = await epoch();
-  await send(delivery(calls, approve(recovery, { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: before }), account));
+  const before = [await epoch(DAILY), await epoch(RECOVERY)];
+  await send(delivery(calls, approve(recovery, { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: before[1] }), account));
   assert.equal(await client.readContract({ address: account, abi: accountAbi, functionName: "dailyKeyHash" }), next);
-  assert.equal(await epoch(), before + 1n);
+  assert.notEqual(await epoch(DAILY), before[0]);
+  assert.notEqual(await epoch(RECOVERY), before[1]);
 });
 
 test("where the network has no check, the daily key is refused", async () => {
   const calls: Call[] = [];
-  const approval = approve(dailyKey(dailySeed(phrase, 1)), { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: await epoch() });
+  const approval = approve(dailyKey(dailySeed(phrase, 1)), { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: await epoch(DAILY) });
   await assert.rejects(client.call({ account: courier, ...delivery(calls, approval, account) }), new RegExp(`NotSigned|${toFunctionSelector("NotSigned()")}`));
 });
 
 test("a stand-in for the network's check shows what the account sends there", async () => {
   // PUSH 1, return it as a word: says yes to everything.
   await client.setCode({ address: "0x786c617965720000000000000000000000000100", bytecode: concatHex(["0x600160005260206000f3"]) });
-  const calls: Call[] = [{ target: courier.address, value: 0n, data: encodeAbiParameters([], []) }];
-  const approval = approve(dailyKey(dailySeed(phrase, 1)), { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: await epoch() });
-  await send(delivery(calls, approval, account));
+  const both = [await epoch(DAILY), await epoch(RECOVERY)];
+  const calls: Call[] = [{ target: account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "voidSignatures" }) }];
+  await send(delivery(calls, approve(dailyKey(dailySeed(phrase, 1)), { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: both[0] }), account));
+  // The daily key voids what it signed itself and nothing of the recovery key.
+  assert.notEqual(await epoch(DAILY), both[0]);
+  assert.equal(await epoch(RECOVERY), both[1]);
+  await agreeOnDigests();
 });

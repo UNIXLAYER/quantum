@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.35;
 
 import {PostQuantum} from "./PostQuantum.sol";
 import {SlhDsaVerifier} from "./SlhDsaVerifier.sol";
@@ -17,10 +17,13 @@ enum Key {
     Recovery
 }
 
-/// What comes along with the calls: which key signed them, once, and until when.
+/// What comes along with the calls: which key signed them, once, until when, and for whom to deliver.
 struct Approval {
     uint256 nonce;
     uint256 deadline;
+    /// The only address that may deliver this, or zero for anybody. An order that waits for a price names its courier:
+    /// otherwise whoever gets hold of the signature could move the price and deliver it in the same breath.
+    address courier;
     Key key;
     bytes publicKey;
     bytes signature;
@@ -32,12 +35,15 @@ struct Approval {
 ///
 ///         The daily key (ML-DSA-65) lives on the owner's device and signs from day to day. The recovery key
 ///         (SLH-DSA-SHA2-128s) stays on paper. It can do all the daily key can, it replaces a lost or stolen daily key
-///         at once, and it alone can hand the fee rights of a coin to somebody else.
+///         at once, and it alone can hand the fee rights of a coin to somebody else. Whoever has the daily key cannot
+///         keep the recovery key from any of this: the two share no nonces and no epoch.
 ///
 ///         No owner, no admin, no guardian, and no way to change this code. No elliptic curve key has any power here.
 contract QuantumAccount {
-    /// How long the owner has to stop a new recovery key that was asked for with the daily key.
-    uint256 public constant RECOVERY_KEY_DELAY = 7 days;
+    /// How long the owner has to stop new keys that were asked for with the daily key.
+    uint256 public constant NEW_KEYS_DELAY = 7 days;
+    /// How long after that they can still be put in place.
+    uint256 public constant NEW_KEYS_WINDOW = 30 days;
 
     /// What a coin's hook calls the handover of its creator fees. A thief with the daily key can spend what is in the
     /// account, but the coin's income stays with the owner.
@@ -49,7 +55,7 @@ contract QuantumAccount {
     bytes32 private constant VERSION_HASH = keccak256("1");
     bytes32 private constant CALL_TYPEHASH = keccak256("Call(address target,uint256 value,bytes data)");
     bytes32 private constant EXECUTE_TYPEHASH = keccak256(
-        "Execute(Call[] calls,uint256 nonce,uint256 deadline,uint256 epoch)Call(address target,uint256 value,bytes data)"
+        "Execute(Call[] calls,uint256 nonce,uint256 deadline,address courier,uint256 epoch)Call(address target,uint256 value,bytes data)"
     );
     bytes32 private constant MESSAGE_TYPEHASH = keccak256("Message(bytes32 hash,uint256 epoch)");
 
@@ -60,12 +66,13 @@ contract QuantumAccount {
     bytes32 public dailyKeyHash;
     /// keccak256 of the SLH-DSA public key.
     bytes32 public recoveryKeyHash;
-    /// Part of everything that is signed. One higher, and every signature given before is void.
-    uint256 public epoch;
-    /// A recovery key asked for with the daily key, and when it can take over.
+    /// Part of everything a key signs, one for each key. When it changes, all that this key signed before is void.
+    mapping(Key key => uint256) public epochOf;
+    mapping(Key key => mapping(uint256 word => uint256 bits)) private _usedNonces;
+    /// Two new keys asked for with the daily key, and when they can take over. All zero without a request.
+    bytes32 public nextDailyKeyHash;
     bytes32 public nextRecoveryKeyHash;
-    uint256 public nextRecoveryKeyAt;
-    mapping(uint256 word => uint256 bits) private _usedNonces;
+    uint256 public nextKeysAt;
 
     /// Which key signed the calls that are running: 0 outside of `execute`.
     uint256 private transient _signer;
@@ -74,23 +81,24 @@ contract QuantumAccount {
 
     event Executed(bytes32 indexed digest, uint256 nonce, Key key);
     event DailyKeyReplaced(bytes32 keyHash);
-    event RecoveryKeyRequested(bytes32 keyHash, uint256 at);
-    event RecoveryKeyRequestDropped(bytes32 keyHash);
     event RecoveryKeyReplaced(bytes32 keyHash);
-    event SignaturesVoided(uint256 epoch);
-    event NonceVoided(uint256 nonce);
+    event NewKeysRequested(bytes32 dailyKeyHash, bytes32 recoveryKeyHash, uint256 time);
+    event NewKeysDropped(bytes32 dailyKeyHash, bytes32 recoveryKeyHash);
+    event SignaturesVoided(Key key, uint256 epoch);
+    event NonceVoided(Key key, uint256 nonce);
 
     error NotTheFactory();
     error AlreadySetUp();
     error MissingKey();
     error Busy();
-    error Expired(uint256 deadline);
+    error Expired(uint256 time);
+    error NotTheCourier(address courier);
     error NonceUsed(uint256 nonce);
     error NotSigned();
     error NoContract(address target);
     error NotTheAccount();
     error NeedsRecoveryKey();
-    error TooEarly(uint256 at);
+    error TooEarly(uint256 time);
 
     constructor(SlhDsaVerifier verifier) {
         FACTORY = msg.sender;
@@ -111,14 +119,16 @@ contract QuantumAccount {
     // ---------------------------------------------------------------- actions
 
     /// @notice Runs signed calls in order. All of them go through or none does.
-    /// @dev Anybody can send this. OKB sent along stays in the account, so one transaction can fund it and use it.
+    /// @dev Anybody can send this unless the signature names a courier. OKB sent along stays in the account, so one
+    ///      transaction can fund it and use it.
     function execute(Call[] calldata calls, Approval calldata approval) external payable {
         if (_signer != 0) revert Busy();
         if (block.timestamp > approval.deadline) revert Expired(approval.deadline);
+        if (approval.courier != address(0) && approval.courier != msg.sender) revert NotTheCourier(approval.courier);
 
-        bytes32 digest = executeDigest(calls, approval.nonce, approval.deadline);
+        bytes32 digest = executeDigest(approval.key, calls, approval.nonce, approval.deadline, approval.courier);
         if (!_isSigned(approval.key, digest, approval.publicKey, approval.signature)) revert NotSigned();
-        _useNonce(approval.nonce);
+        _useNonce(approval.key, approval.nonce);
         emit Executed(digest, approval.nonce, approval.key);
 
         bool byRecoveryKey = approval.key == Key.Recovery;
@@ -139,80 +149,89 @@ contract QuantumAccount {
     }
 
     /// @notice What a key has to sign for `execute`: EIP-712, bound to this account and this chain.
-    function executeDigest(Call[] calldata calls, uint256 nonce, uint256 deadline) public view returns (bytes32) {
+    function executeDigest(Key key, Call[] calldata calls, uint256 nonce, uint256 deadline, address courier)
+        public
+        view
+        returns (bytes32)
+    {
         bytes32[] memory hashes = new bytes32[](calls.length);
         for (uint256 i = 0; i < calls.length; i++) {
             Call calldata item = calls[i];
             hashes[i] = keccak256(abi.encode(CALL_TYPEHASH, item.target, item.value, keccak256(item.data)));
         }
-        return _typed(
-            keccak256(abi.encode(EXECUTE_TYPEHASH, keccak256(abi.encodePacked(hashes)), nonce, deadline, epoch))
-        );
+        bytes32 all = keccak256(abi.encodePacked(hashes));
+        return _typed(keccak256(abi.encode(EXECUTE_TYPEHASH, all, nonce, deadline, courier, epochOf[key])));
     }
 
     /// @notice ERC-1271, for apps that ask an account whether it signed something.
-    /// @param signature abi.encode(Key key, bytes publicKey, bytes signature) over `messageDigest(hash)`.
+    /// @param signature abi.encode(Key key, bytes publicKey, bytes signature) over `messageDigest(key, hash)`.
     function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
         (Key key, bytes calldata publicKey, bytes calldata signed) = _unpack(signature);
-        return _isSigned(key, messageDigest(hash), publicKey, signed) ? this.isValidSignature.selector : bytes4(0xffffffff);
+        bool valid = _isSigned(key, messageDigest(key, hash), publicKey, signed);
+        return valid ? this.isValidSignature.selector : bytes4(0xffffffff);
     }
 
     /// @notice What a key has to sign for `isValidSignature`.
-    function messageDigest(bytes32 hash) public view returns (bytes32) {
-        return _typed(keccak256(abi.encode(MESSAGE_TYPEHASH, hash, epoch)));
+    function messageDigest(Key key, bytes32 hash) public view returns (bytes32) {
+        return _typed(keccak256(abi.encode(MESSAGE_TYPEHASH, hash, epochOf[key])));
     }
 
     // ---------------------------------------------------------------- keys, only as a signed call to the account itself
 
     /// @notice Puts another daily key in place, or none with zero. Everything signed before is void.
     function replaceDailyKey(bytes32 keyHash) external onlyRecoveryKey {
-        dailyKeyHash = keyHash;
-        emit DailyKeyReplaced(keyHash);
         _dropRequest();
-        _voidSignatures();
+        _setKeys(keyHash, recoveryKeyHash);
     }
 
     /// @notice Puts another recovery key in place. Everything signed before is void.
     function replaceRecoveryKey(bytes32 keyHash) external onlyRecoveryKey {
         _dropRequest();
-        _setRecoveryKey(keyHash);
+        _setKeys(dailyKeyHash, keyHash);
     }
 
-    /// @notice For an owner who lost the paper: the daily key asks for a new recovery key and waits. Until it takes
-    ///         over, the present one can still replace the daily key, which drops the request.
-    function requestRecoveryKey(bytes32 keyHash) external onlyAccount {
-        if (keyHash == 0) revert MissingKey();
-        nextRecoveryKeyHash = keyHash;
-        nextRecoveryKeyAt = block.timestamp + RECOVERY_KEY_DELAY;
-        emit RecoveryKeyRequested(keyHash, nextRecoveryKeyAt);
+    /// @notice For an owner who lost the paper: the daily key asks for the two keys of new words and waits. Until they
+    ///         take over, the present recovery key can still replace the daily key, which drops the request.
+    function requestNewKeys(bytes32 dailyKeyHash_, bytes32 recoveryKeyHash_) external onlyAccount {
+        if (dailyKeyHash_ == 0 || recoveryKeyHash_ == 0) revert MissingKey();
+        _dropRequest();
+        nextDailyKeyHash = dailyKeyHash_;
+        nextRecoveryKeyHash = recoveryKeyHash_;
+        nextKeysAt = block.timestamp + NEW_KEYS_DELAY;
+        emit NewKeysRequested(dailyKeyHash_, recoveryKeyHash_, nextKeysAt);
     }
 
-    function dropRecoveryKeyRequest() external onlyAccount {
+    function dropNewKeys() external onlyAccount {
         _dropRequest();
     }
 
-    /// @notice Puts the requested recovery key in place once the wait is over. Anybody can send this.
-    function confirmRecoveryKey() external {
-        bytes32 keyHash = nextRecoveryKeyHash;
-        if (keyHash == 0 || block.timestamp < nextRecoveryKeyAt) revert TooEarly(nextRecoveryKeyAt);
-        delete nextRecoveryKeyHash;
-        delete nextRecoveryKeyAt;
-        _setRecoveryKey(keyHash);
+    /// @notice Puts the two requested keys in place once the wait is over. Everything signed before is void.
+    /// @dev Anybody can send this, so the owner gets in even if X Layer's check for the daily key should be gone by
+    ///      then. A request that nobody came back for runs out.
+    function confirmNewKeys() external {
+        uint256 time = nextKeysAt;
+        if (time == 0 || block.timestamp < time) revert TooEarly(time);
+        if (block.timestamp > time + NEW_KEYS_WINDOW) revert Expired(time + NEW_KEYS_WINDOW);
+        (bytes32 daily, bytes32 recovery) = (nextDailyKeyHash, nextRecoveryKeyHash);
+        _clearRequest();
+        _setKeys(daily, recovery);
     }
 
-    /// @notice Voids every signature given so far, waiting orders included.
+    /// @notice Voids everything signed so far, waiting orders included. The daily key can only void its own signatures.
     function voidSignatures() external onlyAccount {
-        _voidSignatures();
+        _nextEpoch(Key.Daily);
+        if (_signer == RECOVERY) _nextEpoch(Key.Recovery);
     }
 
     /// @notice Voids one signature that was not used yet, for example a waiting order.
-    function voidNonce(uint256 nonce) external onlyAccount {
-        _useNonce(nonce);
-        emit NonceVoided(nonce);
+    function voidNonce(Key key, uint256 nonce) external onlyAccount {
+        if (key == Key.Recovery && _signer != RECOVERY) revert NeedsRecoveryKey();
+        _useNonce(key, nonce);
+        emit NonceVoided(key, nonce);
     }
 
-    function isNonceUsed(uint256 nonce) external view returns (bool) {
-        return _usedNonces[nonce >> 8] & (1 << (nonce & 0xff)) != 0;
+    function isNonceUsed(Key key, uint256 nonce) external view returns (bool) {
+        return _usedNonces[key][nonce >> 8] & (1 << (nonce & 0xff)) != 0;
     }
 
     modifier onlyAccount() {
@@ -259,14 +278,12 @@ contract QuantumAccount {
         returns (bool)
     {
         if (key == Key.Daily) {
-            return keccak256(publicKey) == dailyKeyHash
-                && PostQuantum.mlDsa65(publicKey, signature, digest) == PostQuantum.Answer.Valid;
+            return keccak256(publicKey) == dailyKeyHash && PostQuantum.mlDsa65(publicKey, signature, digest);
         }
         if (keccak256(publicKey) != recoveryKeyHash) return false;
-        PostQuantum.Answer answer = PostQuantum.slhDsa128s(publicKey, signature, digest);
-        // Should X Layer ever take its check away, the recovery key goes on working: the same check exists as a contract.
-        if (answer == PostQuantum.Answer.Missing) return VERIFIER.verify(publicKey, digest, signature);
-        return answer == PostQuantum.Answer.Valid;
+        // X Layer can switch its checks off. The recovery key goes on working all the same, whatever the network says
+        // then: anything but a yes is checked once more by a contract that only needs SHA-256.
+        return PostQuantum.slhDsa128s(publicKey, signature, digest) || VERIFIER.verify(publicKey, digest, signature);
     }
 
     /// @dev Reads abi.encode(Key, bytes, bytes) in place instead of copying five kilobytes to memory.
@@ -281,42 +298,56 @@ contract QuantumAccount {
     }
 
     /// @dev One `bytes` of an ABI encoded tuple. Every slice is checked against the end of the data.
-    function _part(bytes calldata packed, uint256 at) private pure returns (bytes calldata) {
-        uint256 length = uint256(bytes32(packed[at:at + 32]));
-        return packed[at + 32:at + 32 + length];
+    function _part(bytes calldata packed, uint256 start) private pure returns (bytes calldata) {
+        uint256 length = uint256(bytes32(packed[start:start + 32]));
+        return packed[start + 32:start + 32 + length];
     }
 
     function _typed(bytes32 structHash) private view returns (bytes32) {
-        bytes32 domain =
-            keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this)));
+        bytes32 domain = keccak256(abi.encode(DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this)));
         return keccak256(abi.encodePacked(hex"1901", domain, structHash));
     }
 
     /// @dev Nonces come in any order, so orders can wait for days next to what happens now.
-    function _useNonce(uint256 nonce) private {
+    function _useNonce(Key key, uint256 nonce) private {
         uint256 word = nonce >> 8;
         uint256 bit = 1 << (nonce & 0xff);
-        uint256 used = _usedNonces[word];
+        uint256 used = _usedNonces[key][word];
         if (used & bit != 0) revert NonceUsed(nonce);
-        _usedNonces[word] = used | bit;
+        _usedNonces[key][word] = used | bit;
     }
 
-    function _setRecoveryKey(bytes32 keyHash) private {
-        if (keyHash == 0) revert MissingKey();
-        recoveryKeyHash = keyHash;
-        emit RecoveryKeyReplaced(keyHash);
-        _voidSignatures();
+    /// @dev Every change of a key voids what both keys signed, also a batch that somebody kept back.
+    function _setKeys(bytes32 daily, bytes32 recovery) private {
+        if (recovery == 0) revert MissingKey();
+        if (daily != dailyKeyHash) {
+            dailyKeyHash = daily;
+            emit DailyKeyReplaced(daily);
+        }
+        if (recovery != recoveryKeyHash) {
+            recoveryKeyHash = recovery;
+            emit RecoveryKeyReplaced(recovery);
+        }
+        _nextEpoch(Key.Daily);
+        _nextEpoch(Key.Recovery);
+    }
+
+    /// @dev Follows from the block before this one, so nobody can sign for an epoch that is still to come.
+    function _nextEpoch(Key key) private {
+        uint256 next = uint256(keccak256(abi.encode(epochOf[key], blockhash(block.number - 1))));
+        epochOf[key] = next;
+        emit SignaturesVoided(key, next);
     }
 
     function _dropRequest() private {
-        bytes32 keyHash = nextRecoveryKeyHash;
-        if (keyHash == 0) return;
-        delete nextRecoveryKeyHash;
-        delete nextRecoveryKeyAt;
-        emit RecoveryKeyRequestDropped(keyHash);
+        if (nextKeysAt == 0) return;
+        emit NewKeysDropped(nextDailyKeyHash, nextRecoveryKeyHash);
+        _clearRequest();
     }
 
-    function _voidSignatures() private {
-        emit SignaturesVoided(++epoch);
+    function _clearRequest() private {
+        nextDailyKeyHash = 0;
+        nextRecoveryKeyHash = 0;
+        nextKeysAt = 0;
     }
 }

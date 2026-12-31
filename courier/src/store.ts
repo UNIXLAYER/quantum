@@ -1,6 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
-import type { FirstKeys } from "../../kit/src/account.ts";
 
 export type OrderState = "waiting" | "sent" | "done" | "failed" | "expired" | "cancelled";
 export type Order = {
@@ -10,8 +9,9 @@ export type Order = {
   note: string;
   /** Signed calls as JSON. Private until they are carried out: they give away at what price somebody buys or sells. */
   signed: string;
-  /** The account's first keys as JSON, for one that does not exist yet: its first order also creates it. */
-  keys: string | null;
+  /** What exactly was signed. The same order is not kept twice. */
+  digest: Hex;
+  /** Of two orders under one nonce only one is ever carried out. */
   nonce: string;
   deadline: number;
   created: number;
@@ -35,13 +35,12 @@ export class Store {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS orders (
-        id TEXT PRIMARY KEY, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, keys TEXT, nonce TEXT NOT NULL,
-        deadline INTEGER NOT NULL, created INTEGER NOT NULL, caller TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT,
-        UNIQUE (account, nonce)
+        id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, nonce TEXT NOT NULL,
+        deadline INTEGER NOT NULL, created INTEGER NOT NULL, caller TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT
       );
       CREATE INDEX IF NOT EXISTS orders_open ON orders (state, account);
       CREATE TABLE IF NOT EXISTS deliveries (
-        hash TEXT PRIMARY KEY, account TEXT NOT NULL, caller TEXT NOT NULL, created INTEGER NOT NULL, fresh INTEGER NOT NULL,
+        hash TEXT PRIMARY KEY, account TEXT NOT NULL, caller TEXT NOT NULL, created INTEGER NOT NULL, fresh INTEGER NOT NULL, signed INTEGER NOT NULL,
         spent TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL DEFAULT 'sent', note TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS deliveries_time ON deliveries (created);
@@ -52,8 +51,8 @@ export class Store {
   close() { this.db.close(); }
 
   addOrder(order: Omit<Order, "state" | "hash" | "why">) {
-    this.db.prepare("INSERT INTO orders (id, account, note, signed, keys, nonce, deadline, created, caller) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(order.id, order.account, order.note, order.signed, order.keys, order.nonce, order.deadline, order.created, order.caller);
+    this.db.prepare("INSERT INTO orders (id, digest, account, note, signed, nonce, deadline, created, caller) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(order.id, order.digest, order.account, order.note, order.signed, order.nonce, order.deadline, order.created, order.caller);
   }
 
   /** How many orders wait: of one account and in all, and how many one caller placed since a moment. */
@@ -82,9 +81,10 @@ export class Store {
       WHERE orders.account = ? ORDER BY orders.created DESC LIMIT ?`).all(account, most) as unknown as Order[];
   }
 
-  addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; spent: bigint; note: string }) {
-    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, account, caller, created, fresh, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(delivery.hash, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.spent.toString(), delivery.note);
+  /** `fresh` for one that created its account, `signed` for one that carried a signature of the owner. */
+  addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; signed: boolean; spent: bigint; note: string }) {
+    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, account, caller, created, fresh, signed, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(delivery.hash, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.signed ? 1 : 0, delivery.spent.toString(), delivery.note);
   }
 
   /** What went out for one account, newest first. All of it is on X Layer anyway. */
@@ -104,6 +104,11 @@ export class Store {
   }
 
   delivered(): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM deliveries WHERE state = 'done'").get() as { n: number }).n;
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM deliveries WHERE state = 'done' AND signed = 1").get() as { n: number }).n;
+  }
+
+  /** The newest signature X Layer accepted. */
+  latest(): { hash: Hex; created: number } | null {
+    return (this.db.prepare("SELECT hash, created FROM deliveries WHERE state = 'done' AND signed = 1 ORDER BY created DESC, rowid DESC LIMIT 1").get() as { hash: Hex; created: number } | undefined) ?? null;
   }
 }

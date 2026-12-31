@@ -9,7 +9,7 @@
   },
   "scripts": {
     "local": "node --no-warnings scripts/local.ts",
-    "test": "node --test --test-concurrency=2 kit/test/keys.test.ts kit/test/contracts.test.ts courier/test/*.test.ts",
+    "test": "node --test --test-concurrency=3 kit/test/keys.test.ts kit/test/contracts.test.ts courier/test/*.test.ts",
     "test:network": "node --test kit/test/network.test.ts",
     "test:contracts": "cd contracts && forge test",
     "typecheck": "tsc --noEmit"

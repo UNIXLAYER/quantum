@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.35;
 
 import {Test} from "forge-std/Test.sol";
 import {Approval, Call, Key, QuantumAccount} from "../src/QuantumAccount.sol";
@@ -74,13 +74,25 @@ abstract contract Base is Test {
         internal
         returns (Approval memory)
     {
-        bytes32 digest = who.account.executeDigest(calls, nonce, deadline);
+        return _approveFor(address(0), who, key, calls, nonce, deadline);
+    }
+
+    /// Signed for one courier alone, or for anybody with zero.
+    function _approveFor(
+        address courier,
+        Owner memory who,
+        Key key,
+        Call[] memory calls,
+        uint256 nonce,
+        uint256 deadline
+    ) internal returns (Approval memory) {
+        bytes32 digest = who.account.executeDigest(key, calls, nonce, deadline, courier);
         bytes memory publicKey = key == Key.Daily ? who.daily : who.recovery;
-        return Approval(nonce, deadline, key, publicKey, _signature(key, publicKey, digest));
+        return Approval(nonce, deadline, courier, key, publicKey, _signature(key, publicKey, digest));
     }
 
     function _approve(Owner memory who, Key key, Call[] memory calls) internal returns (Approval memory) {
-        return _approve(who, key, calls, _freshNonce(), block.timestamp + 600);
+        return _approve(who, key, calls, _freshNonce(), vm.getBlockTimestamp() + 600);
     }
 
     /// Signs and delivers in one go.
@@ -92,11 +104,11 @@ abstract contract Base is Test {
         _run(who, key, _one(target, 0, data));
     }
 
-    /// The same, for a delivery that has to fail with exactly this error.
-    function _runFails(Owner memory who, Key key, address target, bytes memory data, bytes memory error) internal {
+    /// The same, for a delivery that has to fail for exactly this reason.
+    function _runFails(Owner memory who, Key key, address target, bytes memory data, bytes memory reason) internal {
         Call[] memory calls = _one(target, 0, data);
         Approval memory approval = _approve(who, key, calls);
-        vm.expectRevert(error);
+        vm.expectRevert(reason);
         who.account.execute(calls, approval);
     }
 

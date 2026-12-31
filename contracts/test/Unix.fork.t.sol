@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.35;
 
 import {Base} from "./Base.sol";
 import {Approval, Call, Key, QuantumAccount} from "../src/QuantumAccount.sol";
-import {IExtsload, OrderConditions} from "../src/OrderConditions.sol";
+import {IPoolManagerSlots, OrderConditions} from "../src/OrderConditions.sol";
 
 struct PoolKey {
     address currency0;
@@ -77,6 +77,23 @@ interface IRouter {
     function execute(bytes calldata commands, bytes[] calldata inputs, uint256 deadline) external payable;
 }
 
+interface IUnlock {
+    function unlock(bytes calldata data) external returns (bytes memory);
+}
+
+/// Asks something while it has the PoolManager unlocked, when a price can be moved without paying for it.
+contract Midway {
+    function ask(address poolManager, address target, bytes calldata question) external returns (bool, bytes memory) {
+        return abi.decode(IUnlock(poolManager).unlock(abi.encode(target, question)), (bool, bytes));
+    }
+
+    function unlockCallback(bytes calldata data) external view returns (bytes memory) {
+        (address target, bytes memory question) = abi.decode(data, (address, bytes));
+        (bool ok, bytes memory answer) = target.staticcall(question);
+        return abi.encode(ok, answer);
+    }
+}
+
 /// The account against the UNIX contracts and the Uniswap contracts as they are on X Layer, on a copy of the network at
 /// one fixed block. Nothing in those contracts knows about quantum accounts.
 contract UnixForkTest is Base {
@@ -87,7 +104,7 @@ contract UnixForkTest is Base {
     bytes32 constant UNIX_POOL = 0x98e4bd89cf88767c9ac7e81d1f76672dd804c3bd7f3aaf1371e1a55acaabc611;
     IRouter constant ROUTER = IRouter(0x5507749F2c558Bb3E162c6e90c314c092E7372Ff);
     IPermit2 constant PERMIT2 = IPermit2(0x000000000022D473030F116dDEE9F6B43aC78BA3);
-    IExtsload constant POOL_MANAGER = IExtsload(0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32);
+    IPoolManagerSlots constant POOL_MANAGER = IPoolManagerSlots(0x360E68faCcca8cA495c1B759Fd9EEe466db9FB32);
     address constant OKB = address(0);
 
     Owner ana;
@@ -132,8 +149,8 @@ contract UnixForkTest is Base {
         _run(ana, Key.Daily, _one(address(LAUNCHPAD), firstBuy, abi.encodeCall(ILaunchpad.launch, (params))));
         coin = ICoin(LAUNCHPAD.allTokens(index));
         poolId = LAUNCHPAD.poolIdOf(address(coin));
-        vm.warp(block.timestamp + 60); // past the opening seconds with their higher tax
-        vm.roll(block.number + 60);
+        vm.warp(vm.getBlockTimestamp() + 60); // past the opening seconds with their higher tax
+        vm.roll(vm.getBlockNumber() + 60);
     }
 
     function _swap(address coin, bool buy, uint256 amountIn, uint256 minOut) private view returns (Call memory) {
@@ -147,7 +164,7 @@ contract UnixForkTest is Base {
         return Call(
             address(ROUTER),
             buy ? amountIn : 0,
-            abi.encodeCall(IRouter.execute, (hex"10", inputs, block.timestamp + 30 days))
+            abi.encodeCall(IRouter.execute, (hex"10", inputs, vm.getBlockTimestamp() + 30 days))
         );
     }
 
@@ -165,7 +182,7 @@ contract UnixForkTest is Base {
             0,
             abi.encodeCall(
                 IPermit2.approve,
-                (address(coin), address(ROUTER), uint160(amountIn), uint48(block.timestamp + 30 days))
+                (address(coin), address(ROUTER), uint160(amountIn), uint48(vm.getBlockTimestamp() + 30 days))
             )
         );
         calls[2] = _swap(address(coin), false, amountIn, minOut);
@@ -214,7 +231,7 @@ contract UnixForkTest is Base {
     function test_dividends() public {
         (ICoin coin, bytes32 poolId) = _launch(10_000, 0.5 ether);
         _run(budi, Key.Daily, _buy(coin, 1 ether, 1));
-        vm.roll(block.number + 1); // a trade's dividends count from the next block on
+        vm.roll(vm.getBlockNumber() + 1); // a trade's dividends count from the next block on
         uint256 owed = coin.dividendsOf(address(ana.account));
         assertGt(owed, 0);
         uint256 before = address(ana.account).balance;
@@ -251,7 +268,7 @@ contract UnixForkTest is Base {
         (ICoin coin,) = _launch(0, 0.5 ether);
         uint256 amount = coin.balanceOf(address(ana.account));
         Call[] memory order = _sell(coin, amount, 0.55 ether);
-        Approval memory approval = _approve(ana, Key.Daily, order, 5, block.timestamp + 7 days);
+        Approval memory approval = _approve(ana, Key.Daily, order, 5, vm.getBlockTimestamp() + 7 days);
 
         vm.expectRevert(); // too little received
         ana.account.execute(order, approval);
@@ -276,7 +293,7 @@ contract UnixForkTest is Base {
             Call(address(conditions), 0, abi.encodeCall(OrderConditions.sqrtPriceAtLeast, (poolId, limit))),
             _sell(coin, amount, 0.2 ether)
         );
-        Approval memory approval = _approve(ana, Key.Daily, order, 6, block.timestamp + 7 days);
+        Approval memory approval = _approve(ana, Key.Daily, order, 6, vm.getBlockTimestamp() + 7 days);
         vm.expectRevert(abi.encodeWithSelector(OrderConditions.PriceNotReached.selector, now_));
         ana.account.execute(order, approval);
 
@@ -296,7 +313,7 @@ contract UnixForkTest is Base {
 
         _run(budi, Key.Daily, _buy(coin, 6 ether, 1));
         Call[] memory order = _buy(coin, 0.1 ether, (cheap * 95) / 100);
-        Approval memory approval = _approve(ana, Key.Daily, order, 7, block.timestamp + 7 days);
+        Approval memory approval = _approve(ana, Key.Daily, order, 7, vm.getBlockTimestamp() + 7 days);
         vm.expectRevert();
         ana.account.execute(order, approval);
         _run(budi, Key.Daily, _sell(coin, coin.balanceOf(address(budi.account)), 1));
@@ -306,14 +323,14 @@ contract UnixForkTest is Base {
     /// Five buys, an hour apart, all signed at once.
     function test_buysSpreadOverTime() public {
         (ICoin coin,) = _launch(0, 0.5 ether);
-        uint256 start = vm.getBlockTimestamp(); // the compiler takes block.timestamp for a constant
+        uint256 start = vm.getBlockTimestamp();
         Call[][5] memory orders;
         Approval[5] memory approvals;
         for (uint256 i = 0; i < 5; i++) {
             Call memory wait =
                 Call(address(conditions), 0, abi.encodeCall(OrderConditions.notBefore, (start + i * 1 hours)));
             orders[i] = _with(wait, _buy(coin, 0.1 ether, 1));
-            approvals[i] = _approve(ana, Key.Daily, orders[i], 100 + i, block.timestamp + 7 days);
+            approvals[i] = _approve(ana, Key.Daily, orders[i], 100 + i, vm.getBlockTimestamp() + 7 days);
         }
         uint256 before = coin.balanceOf(address(ana.account));
         for (uint256 i = 0; i < 5; i++) {
@@ -327,6 +344,25 @@ contract UnixForkTest is Base {
             assertGt(held, before);
             before = held;
         }
+    }
+
+    /// Nobody makes a condition hold from inside the PoolManager, where moving a price costs nothing.
+    function test_aPriceInMotionDoesNotCount() public {
+        bytes[2] memory questions = [
+            abi.encodeCall(OrderConditions.sqrtPriceAtMost, (UNIX_POOL, type(uint160).max)),
+            abi.encodeCall(OrderConditions.sqrtPriceAtLeast, (UNIX_POOL, 0))
+        ];
+        Midway midway = new Midway();
+        for (uint256 i = 0; i < 2; i++) {
+            (bool ok, bytes memory answer) = address(conditions).staticcall(questions[i]);
+            assertTrue(ok);
+            (ok, answer) = midway.ask(address(POOL_MANAGER), address(conditions), questions[i]);
+            assertFalse(ok);
+            assertEq(answer, abi.encodeWithSelector(OrderConditions.PriceInMotion.selector));
+        }
+        (bool time,) =
+            midway.ask(address(POOL_MANAGER), address(conditions), abi.encodeCall(OrderConditions.notBefore, (1)));
+        assertTrue(time);
     }
 
     function test_conditionsNeedAPool() public {

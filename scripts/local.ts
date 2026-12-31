@@ -74,7 +74,7 @@ const run = (name: string, folder: string, command: string, args: string[], env:
   for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => { for (const line of String(part).split("\n")) if (line.trim() && !quiet?.test(line)) say(`${name}: ${line.trim()}`); });
   child.on("exit", (code) => { say(`${name} stopped (${code})`); stop(1); });
 };
-run("feed", "../../indexer", process.execPath, ["--no-warnings", "index.mjs"], { RPC_URLS: rpc, DATA_DIR: `${data}/feed`, PORT: String(PORTS.feed), POLL_MS: "500", HEAD_LAG: "0" });
+run("feed", "../../indexer", process.execPath, ["--no-warnings", "index.mjs"], { RPC_URLS: rpc, DATA_DIR: `${data}/feed`, PORT: String(PORTS.feed), POLL_MS: "500", HEAD_LAG: "0", QUANTUM_FACTORY: contracts.factory });
 run("site", "../../web-quantum", "npx", ["vinext", "dev", "--port", String(PORTS.site)], {
   NEXT_PUBLIC_XLAYER_RPC: rpc,
   NEXT_PUBLIC_UNIX_API: `http://127.0.0.1:${PORTS.feed}`,

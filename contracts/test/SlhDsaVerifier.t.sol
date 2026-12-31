@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity 0.8.28;
+pragma solidity 0.8.35;
 
 import {Test, console} from "forge-std/Test.sol";
 import {SlhDsaVerifier} from "../src/SlhDsaVerifier.sol";
@@ -10,10 +10,10 @@ contract SlhDsaVerifierTest is Test {
     uint256 count = vm.parseJsonUint(json, ".count");
 
     function _vector(uint256 i) private view returns (bytes memory publicKey, bytes32 message, bytes memory signature) {
-        string memory at = string.concat(".vectors[", vm.toString(i), "]");
-        publicKey = vm.parseJsonBytes(json, string.concat(at, ".publicKey"));
-        message = vm.parseJsonBytes32(json, string.concat(at, ".message"));
-        signature = vm.parseJsonBytes(json, string.concat(at, ".signature"));
+        string memory path = string.concat(".vectors[", vm.toString(i), "]");
+        publicKey = vm.parseJsonBytes(json, string.concat(path, ".publicKey"));
+        message = vm.parseJsonBytes32(json, string.concat(path, ".message"));
+        signature = vm.parseJsonBytes(json, string.concat(path, ".signature"));
     }
 
     function test_acceptsEveryVector() public view {
@@ -30,11 +30,11 @@ contract SlhDsaVerifierTest is Test {
     function testFuzz_refusesOneFlippedBit(uint256 which, uint256 bit) public view {
         (bytes memory publicKey, bytes32 message, bytes memory signature) = _vector(which % count);
         bit = bound(bit, 0, (7856 + 32 + 32) * 8 - 1);
-        uint256 at = bit / 8;
+        uint256 place = bit / 8;
         bytes1 mask = bytes1(uint8(1 << (bit % 8)));
-        if (at < 7856) signature[at] ^= mask;
-        else if (at < 7888) message ^= bytes32(mask) >> ((at - 7856) * 8);
-        else publicKey[at - 7888] ^= mask;
+        if (place < 7856) signature[place] ^= mask;
+        else if (place < 7888) message ^= bytes32(mask) >> ((place - 7856) * 8);
+        else publicKey[place - 7888] ^= mask;
         assertFalse(verifier.verify(publicKey, message, signature));
     }
 
@@ -63,9 +63,8 @@ contract SlhDsaVerifierTest is Test {
     function testFuzz_tooLittleGasReverts(uint256 gas) public view {
         (bytes memory publicKey, bytes32 message, bytes memory signature) = _vector(0);
         gas = bound(gas, 30_000, 1_100_000);
-        (bool ok, bytes memory answer) = address(verifier).staticcall{gas: gas}(
-            abi.encodeCall(verifier.verify, (publicKey, message, signature))
-        );
+        (bool ok, bytes memory answer) =
+            address(verifier).staticcall{gas: gas}(abi.encodeCall(verifier.verify, (publicKey, message, signature)));
         if (gas < 800_000) assertFalse(ok);
         if (ok) assertTrue(abi.decode(answer, (bool)));
     }

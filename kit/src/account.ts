@@ -1,54 +1,60 @@
 import {
   concatHex, encodeAbiParameters, encodeFunctionData, getAddress, getCreate2Address, hashTypedData, hexToBigInt, keccak256, parseAbi, toHex,
-  stringToHex, type Address, type Hex,
+  stringToHex, zeroAddress, type Address, type Hex,
 } from "viem";
 import { signDigest, type KeyKind, type QuantumKey } from "./keys.ts";
 
 /** What a quantum account does, where it lives, and what has to be signed for it. */
 
 export type Call = { target: Address; value: bigint; data: Hex };
-export type Approval = { nonce: bigint; deadline: bigint; key: KeyKind; publicKey: Hex; signature: Hex };
+/** `courier` is the only address that may deliver the calls, or zero for anybody. */
+export type Approval = { nonce: bigint; deadline: bigint; courier: Address; key: KeyKind; publicKey: Hex; signature: Hex };
+export const ANYBODY = zeroAddress;
 
 const STRUCTS = [
   "struct Call { address target; uint256 value; bytes data; }",
-  "struct Approval { uint256 nonce; uint256 deadline; uint8 key; bytes publicKey; bytes signature; }",
+  "struct Approval { uint256 nonce; uint256 deadline; address courier; uint8 key; bytes publicKey; bytes signature; }",
 ] as const;
 
 export const accountAbi = parseAbi([
   ...STRUCTS,
   "function execute(Call[] calls, Approval approval) payable",
-  "function executeDigest(Call[] calls, uint256 nonce, uint256 deadline) view returns (bytes32)",
-  "function messageDigest(bytes32 hash) view returns (bytes32)",
+  "function executeDigest(uint8 key, Call[] calls, uint256 nonce, uint256 deadline, address courier) view returns (bytes32)",
+  "function messageDigest(uint8 key, bytes32 hash) view returns (bytes32)",
   "function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)",
   "function dailyKeyHash() view returns (bytes32)",
   "function recoveryKeyHash() view returns (bytes32)",
-  "function epoch() view returns (uint256)",
+  "function epochOf(uint8 key) view returns (uint256)",
+  "function nextDailyKeyHash() view returns (bytes32)",
   "function nextRecoveryKeyHash() view returns (bytes32)",
-  "function nextRecoveryKeyAt() view returns (uint256)",
-  "function isNonceUsed(uint256 nonce) view returns (bool)",
+  "function nextKeysAt() view returns (uint256)",
+  "function NEW_KEYS_DELAY() view returns (uint256)",
+  "function NEW_KEYS_WINDOW() view returns (uint256)",
+  "function isNonceUsed(uint8 key, uint256 nonce) view returns (bool)",
   "function replaceDailyKey(bytes32 keyHash)",
   "function replaceRecoveryKey(bytes32 keyHash)",
-  "function requestRecoveryKey(bytes32 keyHash)",
-  "function dropRecoveryKeyRequest()",
-  "function confirmRecoveryKey()",
+  "function requestNewKeys(bytes32 dailyKeyHash, bytes32 recoveryKeyHash)",
+  "function dropNewKeys()",
+  "function confirmNewKeys()",
   "function voidSignatures()",
-  "function voidNonce(uint256 nonce)",
+  "function voidNonce(uint8 key, uint256 nonce)",
   "event Executed(bytes32 indexed digest, uint256 nonce, uint8 key)",
   "event DailyKeyReplaced(bytes32 keyHash)",
-  "event RecoveryKeyRequested(bytes32 keyHash, uint256 at)",
-  "event RecoveryKeyRequestDropped(bytes32 keyHash)",
   "event RecoveryKeyReplaced(bytes32 keyHash)",
-  "event SignaturesVoided(uint256 epoch)",
-  "event NonceVoided(uint256 nonce)",
+  "event NewKeysRequested(bytes32 dailyKeyHash, bytes32 recoveryKeyHash, uint256 time)",
+  "event NewKeysDropped(bytes32 dailyKeyHash, bytes32 recoveryKeyHash)",
+  "event SignaturesVoided(uint8 key, uint256 epoch)",
+  "event NonceVoided(uint8 key, uint256 nonce)",
   "error Busy()",
-  "error Expired(uint256 deadline)",
+  "error Expired(uint256 time)",
+  "error NotTheCourier(address courier)",
   "error NonceUsed(uint256 nonce)",
   "error NotSigned()",
   "error NoContract(address target)",
   "error NotTheAccount()",
   "error NeedsRecoveryKey()",
   "error MissingKey()",
-  "error TooEarly(uint256 at)",
+  "error TooEarly(uint256 time)",
 ]);
 
 export const factoryAbi = parseAbi([
@@ -76,18 +82,19 @@ export function accountAddress({ factory, implementation }: Deployment, { dailyK
 
 const domain = (chainId: number, account: Address) => ({ name: "UNIX Quantum Account", version: "1", chainId, verifyingContract: account });
 
-export type Terms = { chainId: number; account: Address; calls: readonly Call[]; nonce: bigint; deadline: bigint; epoch: bigint };
+/** `epoch` is the one of the key that signs: the account keeps one for each. */
+export type Terms = { chainId: number; account: Address; calls: readonly Call[]; nonce: bigint; deadline: bigint; courier: Address; epoch: bigint };
 
 /** What a key signs to have calls carried out (EIP-712). */
-export function executeDigest({ chainId, account, calls, nonce, deadline, epoch }: Terms): Hex {
+export function executeDigest({ chainId, account, calls, nonce, deadline, courier, epoch }: Terms): Hex {
   return hashTypedData({
     domain: domain(chainId, account),
     types: {
-      Execute: [{ name: "calls", type: "Call[]" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }, { name: "epoch", type: "uint256" }],
+      Execute: [{ name: "calls", type: "Call[]" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }, { name: "courier", type: "address" }, { name: "epoch", type: "uint256" }],
       Call: [{ name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "data", type: "bytes" }],
     },
     primaryType: "Execute",
-    message: { calls: [...calls], nonce, deadline, epoch },
+    message: { calls: [...calls], nonce, deadline, courier, epoch },
   });
 }
 
@@ -104,10 +111,14 @@ export function messageDigest({ chainId, account, hash, epoch }: { chainId: numb
 /** Nonces are drawn at random, so signed calls can be carried out in any order and orders can wait next to them. */
 export const newNonce = () => hexToBigInt(toHex(crypto.getRandomValues(new Uint8Array(32))));
 
-/** Signs calls. Whoever holds the result can carry them out, once, until the deadline, and nothing else. */
-export function approve(key: QuantumKey, terms: Omit<Terms, "nonce"> & { nonce?: bigint }): Approval {
-  const { deadline, nonce = newNonce() } = terms;
-  return { nonce, deadline, key: key.kind, publicKey: toHex(key.publicKey), signature: toHex(signDigest(key, executeDigest({ ...terms, nonce }))) };
+/**
+ * Signs calls. They can be carried out once, until the deadline, exactly as they
+ * are: by the courier they name, or by anybody who holds the result. Two batches
+ * signed under one nonce exclude each other.
+ */
+export function approve(key: QuantumKey, terms: Omit<Terms, "nonce" | "courier"> & { nonce?: bigint; courier?: Address }): Approval {
+  const { deadline, nonce = newNonce(), courier = ANYBODY } = terms;
+  return { nonce, deadline, courier, key: key.kind, publicKey: toHex(key.publicKey), signature: toHex(signDigest(key, executeDigest({ ...terms, nonce, courier }))) };
 }
 
 /** An ERC-1271 signature for apps that ask the account whether it signed something. */
@@ -123,7 +134,10 @@ export const sessionHash = (until: number): Hex => keccak256(stringToHex(`Read m
 
 export type Transaction = { to: Address; data: Hex };
 
-/** The transaction that carries signed calls out. Any wallet can send it, and one that does not exist yet is created on the way. */
+/**
+ * The transaction that carries signed calls out. An account that does not exist yet is created on the way, which only
+ * works for calls that anybody may deliver: the account sees the factory then, not the wallet behind it.
+ */
 export function delivery(calls: readonly Call[], approval: Approval, account: Address, create?: { factory: Address; keys: FirstKeys }): Transaction {
   if (!create) return { to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "execute", args: [[...calls], approval] }) };
   const { dailyKeyHash, recoveryKeyHash } = create.keys;
@@ -158,6 +172,7 @@ export function fromWire(input: unknown): Signed {
     approval: {
       nonce: number(approval.nonce, "nonce"),
       deadline: number(approval.deadline, "deadline"),
+      courier: getAddress(hex(approval.courier, "courier")),
       key: approval.key,
       publicKey: hex(approval.publicKey, "publicKey"),
       signature: hex(approval.signature, "signature"),

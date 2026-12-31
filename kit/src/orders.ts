@@ -3,8 +3,8 @@ import type { Call } from "./account.ts";
 
 /**
  * Orders that wait: a signed batch whose first call only goes through once a
- * condition holds. Nobody has to be trusted with it. Whoever keeps the order
- * can carry it out when its time has come, or not at all, and nothing else.
+ * condition holds. The courier it names can carry it out when its time has come,
+ * or not at all, and nothing else. Nobody else can do anything with it.
  */
 
 export const conditionsAbi = parseAbi([
@@ -13,6 +13,7 @@ export const conditionsAbi = parseAbi([
   "function notBefore(uint256 time) view",
   "function sqrtPriceOf(bytes32 poolId) view returns (uint160 price)",
   "error PriceNotReached(uint160 sqrtPriceX96)",
+  "error PriceInMotion()",
   "error TooEarly(uint256 time)",
   "error NoPool()",
 ]);
