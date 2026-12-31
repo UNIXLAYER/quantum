@@ -1,24 +1,15 @@
 import assert from "node:assert/strict";
 import { before, test } from "node:test";
 import {
-  concatHex, createPublicClient, decodeEventLog, defineChain, encodeAbiParameters, encodeFunctionData, formatEther, getContractAddress, http, parseAbi, parseEther, toFunctionSelector, toHex,
-  type Address, type Hex,
+  concatHex, decodeEventLog, encodeAbiParameters, encodeFunctionData, formatEther, getContractAddress, parseAbi, parseEther, toFunctionSelector, toHex, type Address, type Hex,
 } from "viem";
-import { accountAbi, accountAddress, approve, delivery, type Call, type Deployment, type Transaction } from "../src/account.ts";
+import { accountAbi, accountAddress, approve, delivery, type Call, type Deployment } from "../src/account.ts";
 import { DAILY, RECOVERY, dailyKey, dailySeed, isSigned, keyHash, networkCheck, newPhrase, recoveryKey, signDigest, type QuantumKey } from "../src/keys.ts";
 import { artifact, now } from "./chain.ts";
+import { COURIER, client, cost, ok, readGasPrice, reason, simulate } from "./xlayer.ts";
 
-/**
- * Asks the real X Layer. Its own post-quantum checks answer, on the state it has
- * right now, with the real UNIX and Uniswap contracts. Nothing is sent and
- * nothing is paid: every test is one simulated block on top of the latest one.
- */
+/** Quantum accounts on the real X Layer, with nothing sent and nothing paid. */
 
-const RPC = process.env.XLAYER_SIMULATE_RPC ?? "https://xlayer.drpc.org";
-const chain = defineChain({ id: 196, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
-const client = createPublicClient({ chain, transport: http(RPC, { timeout: 40_000, retryCount: 3, retryDelay: 1_500 }) });
-
-const COURIER: Address = "0x00000000000000000000000000000000c0c0c0c0";
 const PAIR_FACTORY: Address = "0x0476D54c5752cd33058Cb57Cd7fbae12E2e14Df6";
 const PAIR_HOOK: Address = "0x56e09CE69ab358a09EB5eE2f68A154eC095768cC";
 const FIRST_HOOK: Address = "0x7184C5ea3eD6d0DEa53c6f115f3AC34ECB8568cC";
@@ -43,26 +34,9 @@ const keys = { dailyKeyHash: keyHash(daily), recoveryKeyHash: keyHash(recovery) 
 const account = accountAddress(deployment, keys);
 const deadline = now() + 3_600n;
 
-type Step = Partial<Transaction> & { from?: Address; value?: bigint };
-type Result = { status: Hex; returnData: Hex; gasUsed: Hex; logs: { address: Address; topics: [Hex, ...Hex[]]; data: Hex }[]; error?: { message: string; data?: Hex } };
-
-/** One block with these transactions in order, on top of what X Layer holds right now. */
-async function simulate(steps: Step[], balances: Record<Address, bigint> = {}): Promise<Result[]> {
-  const stateOverrides = Object.fromEntries((Object.entries({ [COURIER]: parseEther("100"), ...balances }) as [Address, bigint][]).map(([who, amount]) => [who, { balance: toHex(amount) }]));
-  const calls = steps.map(({ from = COURIER, value = 0n, ...rest }) => ({ from, value: toHex(value), gas: toHex(12_000_000), ...rest }));
-  const [block] = await client.request({ method: "eth_simulateV1", params: [{ blockStateCalls: [{ stateOverrides, calls }] }, "latest"] } as never) as { calls: Result[] }[];
-  return block.calls;
-}
-
 const sign = (key: QuantumKey, calls: Call[], epoch = 0n) => approve(key, { chainId: 196, account, calls, deadline, epoch });
-const gas = (result: Result) => Number(result.gasUsed);
-/** Why a call failed, as its contract put it. */
-const reason = ({ status, returnData, error }: Result) => (status === "0x1" ? "went through" : error?.data ?? returnData);
-const ok = (result: Result) => assert.equal(result.status, "0x1", result.error?.message);
-let gasPrice = 0n;
-const cost = (result: Result) => `${gas(result).toLocaleString("en-US")} gas, ${formatEther(BigInt(result.gasUsed) * gasPrice)} OKB`;
 
-before(async () => { gasPrice = await client.getGasPrice(); });
+before(readGasPrice);
 
 test("X Layer accepts what both keys sign, and nothing with one bit changed", async (t) => {
   const digest = toHex(crypto.getRandomValues(new Uint8Array(32)));
