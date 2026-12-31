@@ -44,7 +44,7 @@ rmSync(join(to, "web-package.json"));
 if (service === "perps") {
   const { perps, season } = JSON.parse(readFileSync(join(to, "quantum/deployments/196.json"), "utf8"));
   if (!perps || !season?.block) stop("There is no season in the file with the contracts: npm run season");
-  writeFileSync(join(to, "perps/season.json"), JSON.stringify({ rpc: process.env.RPC_URL ?? "https://rpc.xlayer.tech", ledger: perps, block: season.block }, null, 2));
+  writeFileSync(join(to, "perps/season.json"), JSON.stringify({ rpc: process.env.RPC_URL ?? "https://rpc.xlayer.tech,https://xlayerrpc.okx.com", ledger: perps, block: season.block }, null, 2));
   console.log(`The season is ${perps}, until ${new Date(season.end * 1_000).toISOString()}`);
 }
 writeFileSync(join(to, "Dockerfile"), readFileSync(join(quantum, "Dockerfile"), "utf8").replaceAll("quantum/courier/src/main.ts", START[service]));

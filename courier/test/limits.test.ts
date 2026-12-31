@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import { test } from "node:test";
 import { decodeErrorResult, encodeFunctionData, keccak256, parseEther, type Address, type Hex } from "viem";
 import { accountAbi, type Call } from "../../kit/src/account.ts";
@@ -202,4 +202,21 @@ test("nobody decides for themselves who they are", async () => {
 
 test("the copy's limits are wide enough for a whole test run from one place", () => {
   assert.ok(copyLimits.perCaller >= 1_200 && copyLimits.ordersPerCaller >= 1_000);
+});
+
+test("goes on with the next node while the first one is busy or gone", async () => {
+  let asked = 0;
+  const busy = createServer((_, response) => { asked++; response.writeHead(429).end("Too many requests"); }).listen(0, "127.0.0.1");
+  await new Promise((done) => busy.once("listening", done));
+  const { port } = busy.address() as { port: number }, [here] = copy.chain.rpcUrls.default.http, ana = await owner();
+  const { courier } = another({}, { rpc: `http://127.0.0.1:${port},${here}` });
+  try {
+    assert.equal((await courier.status()).ready, true);
+    const hash = await courier.deliver({ account: ana.account, keys: ana.keys, caller: "somebody", note: "", signed: await signed(ana, pay()) });
+    assert.equal((await copy.waitForTransactionReceipt({ hash })).status, "success");
+    assert.ok(asked > 3, `${asked}`);
+  } finally { busy.close(); }
+  // Nobody listens there any more. What an owner did not sign is still refused at once, whichever node says so.
+  assert.equal((await courier.status()).ready, true);
+  await assert.rejects(courier.deliver({ account: ana.account, keys: ana.keys, caller: "somebody", note: "", signed: await signed(ana, pay(), { key: (await owner()).daily }) }), /sign/i);
 });

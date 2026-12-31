@@ -1,5 +1,5 @@
 // The courier as a service.
-//   RPC_URL          an X Layer endpoint
+//   RPC_URL          an X Layer endpoint, or several with commas: the next one is asked while the one before does not answer
 //   COURIER_KEY      private key of the wallet that pays the gas. Keep little in it
 //   CONTRACTS        path of the file with the deployed quantum contracts
 //   ORIGINS          sites that may call it, separated by commas

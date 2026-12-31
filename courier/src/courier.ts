@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
-  BaseError, ContractFunctionZeroDataError, HttpRequestError, TimeoutError, TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, defineChain, encodeFunctionData, formatEther, getAbiItem, getAddress, http, isAddressEqual,
+  BaseError, ContractFunctionZeroDataError, HttpRequestError, TimeoutError, TransactionReceiptNotFoundError, createPublicClient, decodeFunctionData, defineChain, encodeFunctionData, fallback, formatEther, getAbiItem, getAddress, http, isAddressEqual,
   keccak256, size, type Address, type Hex, type LocalAccount, type PublicClient, type TransactionReceipt,
 } from "viem";
 import {
@@ -83,15 +83,17 @@ export class Courier {
   constructor(setup: Setup) {
     this.setup = setup;
     const { factory, hook, pairFactory, pairHook, router, permit2 } = NETWORK, { conditions, perps } = setup.contracts;
+    const nodes = setup.rpc.split(",");
     const chain = defineChain({
-      id: NETWORK.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: [setup.rpc] } }, contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
+      id: NETWORK.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: nodes } }, contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
       // Only what the block asks for is paid. The rest is room, so that one transaction does not get stuck when gas gets dearer, and all the others behind it.
       fees: { baseFeeMultiplier: 2 },
     });
     this.address = setup.wallet.address;
     this.limits = { ...LIMITS, ...setup.limits };
     this.log = setup.log ?? (() => {});
-    this.client = createPublicClient({ chain, transport: http(setup.rpc, { timeout: 15_000, retryCount: 2 }), pollingInterval: setup.pollingInterval ?? 1_000, batch: { multicall: { wait: 8, batchSize: 40_000 } } });
+    const transport = nodes.length > 1 ? fallback(nodes.map((url) => http(url, { timeout: 8_000, retryCount: 0 })), { retryCount: 2 }) : http(setup.rpc, { timeout: 15_000, retryCount: 2 });
+    this.client = createPublicClient({ chain, transport, pollingInterval: setup.pollingInterval ?? 1_000, batch: { multicall: { wait: 8, batchSize: 40_000 } } });
     this.targets = [factory, hook, pairFactory, pairHook, router, permit2, conditions, ...(perps ? [perps] : [])];
     this.trusted = new Set(setup.trusted?.map((account) => getAddress(account)));
     this.store = setup.store;
