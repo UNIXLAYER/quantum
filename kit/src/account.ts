@@ -57,9 +57,9 @@ export const factoryAbi = parseAbi([
   "function accountOf(bytes32 dailyKeyHash, bytes32 recoveryKeyHash) view returns (address)",
   "function create(bytes32 dailyKeyHash, bytes32 recoveryKeyHash) returns (address account)",
   "function createAndExecute(bytes32 dailyKeyHash, bytes32 recoveryKeyHash, Call[] calls, Approval approval) payable",
-  "function isAccount(address account) view returns (bool)",
+  "function numberOf(address account) view returns (uint256)",
   "function accountCount() view returns (uint256)",
-  "event AccountCreated(address indexed account, bytes32 dailyKeyHash, bytes32 recoveryKeyHash)",
+  "event AccountCreated(address indexed account, uint256 number, bytes32 dailyKeyHash, bytes32 recoveryKeyHash)",
 ]);
 
 /** The first two keys of an account. Its address follows from them and never changes, whatever keys it gets later. */

@@ -67,15 +67,16 @@ contract QuantumAccountTest is Base {
 
         assertEq(address(factory.create(daily, recovery)), at);
         assertEq(at.balance, 1 ether);
-        assertTrue(factory.isAccount(at));
+        assertEq(factory.numberOf(at), 3); // after ana and budi
         assertEq(QuantumAccount(payable(at)).dailyKeyHash(), daily);
         assertEq(QuantumAccount(payable(at)).recoveryKeyHash(), recovery);
     }
 
     function test_creatingTwiceChangesNothing() public {
-        uint256 count = factory.accountCount();
         assertEq(address(factory.create(keccak256(ana.daily), keccak256(ana.recovery))), address(ana.account));
-        assertEq(factory.accountCount(), count);
+        assertEq(factory.numberOf(address(ana.account)), 1);
+        assertEq(factory.accountCount(), 2);
+        assertEq(factory.numberOf(address(target)), 0);
     }
 
     function test_nobodyElseCanSetTheFirstKeys() public {

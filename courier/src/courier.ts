@@ -64,7 +64,7 @@ export class Courier {
   /** The keys an account has right now, on chain or, before it exists, as its address says. */
   private async keysOf(account: Address, first?: FirstKeys): Promise<Keys> {
     const { factory } = this.setup.contracts;
-    if (await this.client.readContract({ address: factory, abi: factoryAbi, functionName: "isAccount", args: [account] })) {
+    if (await this.client.readContract({ address: factory, abi: factoryAbi, functionName: "numberOf", args: [account] })) {
       const read = <T extends "dailyKeyHash" | "recoveryKeyHash" | "epoch">(functionName: T) => this.client.readContract({ address: account, abi: accountAbi, functionName });
       const [dailyKeyHash, recoveryKeyHash, epoch] = await Promise.all([read("dailyKeyHash"), read("recoveryKeyHash"), read("epoch")]);
       return { dailyKeyHash: dailyKeyHash as Hex, recoveryKeyHash: recoveryKeyHash as Hex, epoch: epoch as bigint, exists: true };
