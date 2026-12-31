@@ -79,13 +79,13 @@ The SDK is not on npm, so an unchanged copy lies in `kit/vendor/xlayer-pqc`, tak
 
 | Contract | Address on X Layer (chain 196) | What it is |
 | --- | --- | --- |
-| `QuantumFactory` | filled in at deployment | creates accounts and numbers them |
-| `QuantumAccount` | filled in at deployment | the code every account runs |
-| `SlhDsaVerifier` | filled in at deployment | checks the recovery key with SHA-256 alone, should the network's check be switched off |
-| `OrderConditions` | filled in at deployment | the conditions that orders start with |
-| `QuantumPerps` | filled in at deployment | the season: who joined, their trading keys, every result, balances and net PnL |
+| `QuantumFactory` | [`0x9112e7AF50bf13f8B97c0B2bB5B6522FcB84BEa5`](https://www.oklink.com/x-layer/address/0x9112e7AF50bf13f8B97c0B2bB5B6522FcB84BEa5) | creates accounts and numbers them |
+| `QuantumAccount` | [`0x92A3Bf1346c5a5e34a47877479Fe58957a4a19f8`](https://www.oklink.com/x-layer/address/0x92A3Bf1346c5a5e34a47877479Fe58957a4a19f8) | the code every account runs |
+| `SlhDsaVerifier` | [`0xEd2d60b3ad64589068cF530c931C6879216999cf`](https://www.oklink.com/x-layer/address/0xEd2d60b3ad64589068cF530c931C6879216999cf) | checks the recovery key with SHA-256 alone, should the network's check be switched off |
+| `OrderConditions` | [`0xaA5f6eC8b991cb766052D640F077322317E89606`](https://www.oklink.com/x-layer/address/0xaA5f6eC8b991cb766052D640F077322317E89606) | the conditions that orders start with |
+| `QuantumPerps` | [`0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4`](https://www.oklink.com/x-layer/address/0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4) | the season: who joined, their trading keys, every result, balances and net PnL |
 
-Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`.
+Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`. The season runs until 6 January 2027, 23:59:59 UTC+7, and nobody can move that.
 
 ## Check it yourself
 
