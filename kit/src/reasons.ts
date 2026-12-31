@@ -8,7 +8,7 @@ const errors = [
   ...parseAbi([
     "error PriceNotReached(uint160 sqrtPriceX96)", "error V4TooLittleReceived(uint256 minAmountOutReceived, uint256 amountReceived)", "error TransactionDeadlinePassed()", "error InsufficientBalance()",
     "error AllowanceExpired(uint256 deadline)", "error InsufficientAllowance(uint256 amount)", "error NotFeeRecipient(address caller, address recipient)", "error FirstBuyRouteFailed(uint256 received, uint256 minimum)",
-    "error Error(string message)",
+    "error Error(string message)", "error SeasonOver()", "error AlreadyJoined()", "error NotPostQuantum(address account)",
   ]),
 ];
 
@@ -26,6 +26,9 @@ export const WORDS: Record<string, string> = {
   NotFeeRecipient: "This account does not hold the fees of that coin",
   InsufficientBalance: "The account does not hold enough",
   NoContract: "There is no contract at that address",
+  SeasonOver: "The season is over",
+  AlreadyJoined: "This account has joined already",
+  NotPostQuantum: "The old key of this account still works, so it cannot join",
 };
 
 const said = (error: unknown) => (error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ""}` : String((error as Error)?.message ?? error)).slice(0, 300);
