@@ -85,7 +85,7 @@ The SDK is not on npm, so an unchanged copy lies in `kit/vendor/xlayer-pqc`, tak
 | `OrderConditions` | [`0xaA5f6eC8b991cb766052D640F077322317E89606`](https://www.oklink.com/x-layer/address/0xaA5f6eC8b991cb766052D640F077322317E89606) | the conditions that orders start with |
 | `QuantumPerps` | [`0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4`](https://www.oklink.com/x-layer/address/0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4) | the season: who joined, their trading keys, every result, balances and net PnL |
 
-Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`. Their source is [verified on Sourcify](https://repo.sourcify.dev/196/0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4) as an exact match, and `npm run sources -- <folder>` compares it with what runs on X Layer. The season runs until 6 January 2027, 23:59:59 UTC+7, and nobody can move that.
+Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`. Their source is verified on OKLink and, as an exact match, on [Sourcify](https://repo.sourcify.dev/196/0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4). `npm run sources -- <folder>` compares it with what runs on X Layer. The season runs until 6 January 2027, 23:59:59 UTC+7, and nobody can move that.
 
 ## Check it yourself
 
