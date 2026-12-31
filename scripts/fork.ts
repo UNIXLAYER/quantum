@@ -19,7 +19,10 @@ const SLH_DSA_128S: Address = "0x786c617965720000000000000000000000000101";
 /** Exists on the copy only, and pays for nothing real. */
 export const localCourier = privateKeyToAccount(keccak256(stringToHex("UNIX courier on a local copy of X Layer")));
 /** Gas on the copy costs fifty times what it does on X Layer, and everybody here is one caller. */
-export const copyLimits = { perCallerDay: parseEther("2"), perDay: parseEther("2"), newPerCaller: 500 };
+export const copyLimits = {
+  perCallerDay: parseEther("2"), perDay: parseEther("2"), dailyOrderWei: parseEther("1"), dailyRecoveryWei: parseEther("2"), dailyTrustedWei: parseEther("1"),
+  perCaller: 2_000, newPerCaller: 500, recoveriesPerCaller: 500, triesPerCaller: 500, ordersPerCaller: 2_000, poorOrders: 500,
+};
 const DEPLOYER: Address = "0x000000000000000000000000000000005afe0001";
 
 const artifact = (file: string, name = file): { bytecode: Hex; code: Hex } => {

@@ -72,6 +72,7 @@ test("of two orders under one nonce only one goes through", async () => {
   assert.equal((await deliver(budi, trade(coin, true, parseEther("12")))).error, undefined);
   await reaches(ana.account, "profit", "done");
   await reaches(ana.account, "stop", "cancelled");
+  assert.equal(store.ordersOf(ana.account).find(({ note }) => note === "stop")?.why, "The other order went through");
   assert.equal(await held(coin, ana.account), 0n);
 });
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { encodeFunctionData, getAddress, parseAbi, parseEther, type Hex } from "viem";
-import { NEW_KEYS_DELAY, accountAbi, type Call } from "../../kit/src/account.ts";
+import { encodeFunctionData, getAddress, parseAbi, parseEther, toHex, type Hex } from "viem";
+import { NEW_KEYS_DELAY, accountAbi, takeOver, type Call } from "../../kit/src/account.ts";
 import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../../kit/src/keys.ts";
 import { copyLimits, localCourier, vouch } from "../../scripts/fork.ts";
 import { NETWORK } from "../src/config.ts";
@@ -97,16 +97,23 @@ test("says when a wallet of the owner's own can still carry it", async () => {
 });
 
 // Last, because the copy's clock is a week ahead after it.
-test("puts the keys of new words in place, with no key at hand", async () => {
-  const ana = await owner(), words = newPhrase();
-  const next = { dailyKeyHash: keyHash(dailyKey(dailySeed(words))), recoveryKeyHash: keyHash(recoveryKey(words)) };
-  assert.match(String((await post("/v1/confirm", { account: ana.account })).error), /no quantum account/);
+test("puts the keys of new words in place, for whoever has the words", async () => {
+  const [ana, budi] = [await owner(), await owner()], words = newPhrase();
+  const daily = dailyKey(dailySeed(words)), next = { dailyKeyHash: keyHash(daily), recoveryKeyHash: keyHash(recoveryKey(words)) };
+  const read = <T extends "dailyKeyHash" | "recoveryKeyHash" | "nextKeysAt">(functionName: T) => copy.readContract({ address: ana.account, abi: accountAbi, functionName });
+  const confirm = (by?: unknown) => post("/v1/confirm", { account: ana.account, by });
+  const by = (time: bigint) => takeOver(daily, { chainId: NETWORK.chainId, account: ana.account, ...next, time });
+  assert.match(String((await confirm(by(1n))).error), /no quantum account/);
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "requestNewKeys", args: [next.dailyKeyHash, next.recoveryKeyHash] }) }])).error, undefined);
-  assert.match(String((await post("/v1/confirm", { account: ana.account })).error), /too early/);
+  const time = await read("nextKeysAt") as bigint;
+  assert.match(String((await confirm(by(time))).error), /too early/);
   await copy.increaseTime({ seconds: NEW_KEYS_DELAY });
   await copy.mine({ blocks: 1 });
-  const { hash } = await post("/v1/confirm", { account: ana.account }) as unknown as { hash: Hex };
+  // Nobody finishes it without the words: not with nothing, not for another request, not with a key of their own.
+  assert.match(String((await confirm()).error), /signature is missing/);
+  assert.match(String((await confirm(by(time + 1n))).error), /not signed with the new words/);
+  assert.match(String((await confirm({ ...by(time), publicKey: toHex(budi.daily.publicKey) })).error), /not signed with the new words/);
+  const { hash } = await confirm(by(time)) as unknown as { hash: Hex };
   assert.equal((await copy.waitForTransactionReceipt({ hash })).status, "success");
-  const read = (functionName: "dailyKeyHash" | "recoveryKeyHash") => copy.readContract({ address: ana.account, abi: accountAbi, functionName });
   assert.deepEqual([await read("dailyKeyHash"), await read("recoveryKeyHash")], [next.dailyKeyHash, next.recoveryKeyHash]);
 });

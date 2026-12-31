@@ -14,39 +14,76 @@ export const NETWORK = {
 
 export const ML_DSA_65: Address = "0x786c617965720000000000000000000000000100";
 
-/** Where the quantum contracts are. Written by the deployment, or by the local run. */
-export type QuantumContracts = { factory: Address; implementation: Address; conditions: Address };
+/** Where the quantum contracts are. Written by the deployment, or by the local run. `perps` is the ledger of Quantum Perps, once there is one. */
+export type QuantumContracts = { factory: Address; implementation: Address; conditions: Address; perps?: Address };
 
 export type Limits = {
-  /** The most gas one delivery may take. */
+  /** The most gas one transaction may take, and one of a trusted account. */
   gas: bigint;
-  /** Deliveries per account and per caller in ten minutes. */
+  trustedGas: bigint;
+  /** Deliveries per account and per caller in ten minutes. A trusted account and its caller have twenty times as many. */
   perAccount: number;
   perCaller: number;
   /** New accounts per caller in a day. */
   newPerCaller: number;
-  /** OKB the courier spends in a day at most, in wei: for one caller, and in all. */
+  /** OKB the courier spends in a day at most, in wei, for what people ask for right now: for one caller, and in all. */
   perCallerDay: bigint;
   perDay: bigint;
+  /** Orders, the recovery key and trusted accounts each have a budget of their own, so nobody can use up what another needs. */
+  dailyOrderWei: bigint;
+  dailyRecoveryWei: bigint;
+  dailyTrustedWei: bigint;
+  /** What the recovery key signed, per account and per caller in ten minutes. It never waits behind the daily key. */
+  recoveriesPerAccount: number;
+  recoveriesPerCaller: number;
+  /** Tries to carry out orders in a day, per account and per caller. One that takes all the gas there is counts as one, a trade as about an eighth. */
+  triesPerAccount: number;
+  triesPerCaller: number;
+  /** An order that X Layer refused this often ends. */
+  reverts: number;
   /** Waiting orders per account and in all, and new ones per caller in a day. */
   orders: number;
   ordersInAll: number;
   ordersPerCaller: number;
-  /** The longest an order may wait, in seconds. */
+  /** Waiting orders per caller for accounts that hold next to nothing, and how many wei that is. */
+  poorOrders: number;
+  poor: bigint;
+  /** How many orders can come in together, and how long a signed one may be as JSON. */
+  ordersAtOnce: number;
+  orderSize: number;
+  /** The longest an order may wait and how long a finished one is kept, in seconds. */
   orderLife: number;
+  orderMemory: number;
+  /** X Layer has a block every second. After this many seconds without a receipt a transaction goes out once more, and after as many again it counts as lost. */
+  lostAfter: number;
 };
 
 export const LIMITS: Limits = {
   gas: 4_000_000n,
+  trustedGas: 12_000_000n,
   perAccount: 60,
   perCaller: 120,
   newPerCaller: 20,
   perCallerDay: 4_000_000_000_000_000n, // 0.004 OKB, some 400 trades
   perDay: 40_000_000_000_000_000n,
+  dailyOrderWei: 30_000_000_000_000_000n,
+  dailyRecoveryWei: 10_000_000_000_000_000n,
+  dailyTrustedWei: 50_000_000_000_000_000n,
+  recoveriesPerAccount: 20,
+  recoveriesPerCaller: 40,
+  triesPerAccount: 20,
+  triesPerCaller: 40,
+  reverts: 3,
   orders: 30,
   ordersInAll: 5_000,
   ordersPerCaller: 100,
+  poorOrders: 20,
+  poor: 10_000_000_000_000_000n,
+  ordersAtOnce: 24,
+  orderSize: 24_000,
   orderLife: 30 * 86_400,
+  orderMemory: 90 * 86_400,
+  lostAfter: 20,
 };
 
 /** Selectors any coin may be called with: transfer and approve. */
