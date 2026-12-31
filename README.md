@@ -45,7 +45,7 @@ domain: name "UNIX Quantum Account", version "1", chainId, verifyingContract = t
 
 ## Quantum Perps
 
-Paper dollars, real prices, and results that nobody has to take on trust. Markets are BTC, ETH and OKB at 500x to 1000x. Everybody starts with 1,000 UNSDT, which is worth nothing and cannot be sent.
+Paper dollars, real prices, and results that nobody has to take on trust. Markets are BTC, ETH and OKB at 500x to 1000x, and $UNIX at 2x to 10x with small positions. Everybody starts with 1,000 UNSDT, which is worth nothing and cannot be sent.
 
 **Only post-quantum accounts can join.** `join` looks it up on X Layer: a quantum account from the factory here, or an address that X Layer itself upgraded. An ordinary address is refused.
 
@@ -54,14 +54,14 @@ Paper dollars, real prices, and results that nobody has to take on trust. Market
 **Filled at once, worked out on X Layer.** The perps service, called the desk, fills an order off chain about half a second after it was signed. Once the position is finished, the desk hands it to `QuantumPerps`, and the contract
 
 1. has X Layer check the trader's signature under the order, and under the close if the trader closed it
-2. checks the worst entry price the trader agreed to, the times, and that the key was in charge at that moment
+2. checks the worst entry price the trader agreed to, that a market order was filled and a close carried out within a minute of its signature, and that the key was in charge at that moment
 3. works out the payout from the prices with its own arithmetic, and keeps balance and net PnL
 
 The leaderboard is therefore not a table on our server. `entrantsFrom` gives it to anybody, and the site links every finished position to a page that reads it back from X Layer.
 
 **The desk is a quantum account too.** Its post-quantum signature is under every price. It cannot trade for anybody, change an order, or write a result that its prices do not give. A full batch settles thirteen positions with 27 ML-DSA-65 signatures in one transaction.
 
-**No way to change the rules.** The season's start, its end and the desk are fixed when the contract is created. There is no owner. Another season is another contract.
+**No way to change the rules.** The season's start, its end and the desk are fixed when the contract is created. There is no owner. What is open at the end gets a price from the ten minutes after it, and two days later no result is taken any more, so the ranking is final. Another season is another contract.
 
 ## What it uses of X Layer
 
@@ -155,7 +155,8 @@ There before: the launchpad itself, with its contracts, its site and its market 
 **What depends on somebody else**
 
 - Orders depend on the courier's wallet. If that wallet is ever replaced, waiting orders lapse and have to be signed again. Everything else can go through any wallet.
-- The desk of Quantum Perps names the prices. A wrong one stays readable for good, with the millisecond it stands for, and can be held against any exchange. A position that the desk leaves out is missing on X Layer, and only its trader could show the signed order.
+- The desk of Quantum Perps names the prices, sees when a position reaches one of its lines, and keeps the collateral of open positions out of the free balance. The contract cannot see any of that. A wrong price stays readable for good, with the millisecond it stands for, and can be held against any exchange. A liquidation that was passed over shows in the same way. A position that the desk leaves out is missing on X Layer, and only its trader could show the signed order.
+- $UNIX has its price from one pool. Around 500 dollars move it by a tenth, so a position in it is limited to 50 paper dollars and pays double at most.
 - X Layer can switch its checks off. Without the one for ML-DSA-65 the daily key stops working. The recovery key goes on through `SlhDsaVerifier`, at the higher price above.
 - The page that signs is a web page. Whoever could change it could ask for a signature on something else. Receipts and `npm run verify` show afterwards what was signed, from X Layer alone.
 - The account's key is post-quantum. How X Layer itself orders blocks and bridges funds is not changed by it.
@@ -177,6 +178,7 @@ There before: the launchpad itself, with its contracts, its site and its market 
 | `kit/` | keys from words, digests, signatures, addresses, transactions, reading the season, settling positions. The site and the services use the same files |
 | `keep/` | copies what the services write to disk into Postgres, and brings it back when a disk is empty |
 | `courier/` | the service that delivers and keeps orders. Its settings are listed at the top of `courier/src/main.ts` |
-| `scripts/` | the local run, the deployment, opening a season, the verification |
+| `edge/` | the public door of the services: limits per visitor, and nothing gets past it unseen |
+| `scripts/` | the local run, the deployment, opening a season, the verification, packing a service for its server |
 
 Made by UNIX, [@unixlayer](https://x.com/unixlayer)
