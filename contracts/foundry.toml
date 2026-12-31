@@ -1,0 +1,16 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 10000
+via_ir = true
+fs_permissions = [{ access = "read", path = "./test/vectors" }]
+
+[rpc_endpoints]
+xlayer = { endpoint = "https://xlayerrpc.okx.com", retries = 8, retry_backoff = 500, compute_units_per_second = 300 }
+
+[lint]
+lint_on_build = false
