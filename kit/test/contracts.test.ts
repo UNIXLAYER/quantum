@@ -7,7 +7,10 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
-import { ANYBODY, NEW_KEYS_DELAY, NEW_KEYS_WINDOW, accountAbi, accountAddress, approve, delivery, factoryAbi, fromWire, messageDigest, signMessageHash, toWire, executeDigest, type Call, type Deployment } from "../src/account.ts";
+import {
+  ANYBODY, NEW_KEYS_DELAY, NEW_KEYS_WINDOW, accountAbi, accountAddress, approve, confirmation, delivery, executeDigest, factoryAbi, fromWire, isTakeOver, messageDigest,
+  signMessageHash, takeOver, takeOverDigest, toWire, type Call, type Deployment,
+} from "../src/account.ts";
 import { DAILY, RECOVERY, dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, type KeyKind } from "../src/keys.ts";
 import { artifact, now } from "./chain.ts";
 
@@ -146,4 +149,31 @@ test("a stand-in for the network's check shows what the account sends there", as
   assert.notEqual(await epoch(DAILY), both[0]);
   assert.equal(await epoch(RECOVERY), both[1]);
   await agreeOnDigests();
+});
+
+// Moves the clock of the chain, so it comes last.
+test("new words take over once somebody shows to have them", async () => {
+  const words = newPhrase();
+  const next = { daily: dailyKey(dailySeed(words)), recovery: recoveryKey(words) };
+  const wanted = { dailyKeyHash: keyHash(next.daily), recoveryKeyHash: keyHash(next.recovery) };
+  const calls: Call[] = [{ target: account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "requestNewKeys", args: [wanted.dailyKeyHash, wanted.recoveryKeyHash] }) }];
+  await send(delivery(calls, approve(recovery, { chainId: chain.id, account, calls, deadline: now() + 600n, epoch: await epoch() }), account));
+  const time = await client.readContract({ address: account, abi: accountAbi, functionName: "nextKeysAt" });
+  const request = { chainId: chain.id, account, ...wanted, time };
+  assert.equal(takeOverDigest(request), await client.readContract({ address: account, abi: accountAbi, functionName: "takeOverDigest" }));
+
+  const proof = takeOver(next.recovery, request);
+  assert.ok(isTakeOver(proof, request) && isTakeOver(takeOver(next.daily, request), request));
+  assert.ok(!isTakeOver(proof, { ...request, time: time + 1n }));
+  assert.ok(!isTakeOver({ ...proof, publicKey: toHex(recovery.publicKey) }, request));
+  assert.throws(() => takeOver(recovery, request)); // the old paper has no say in it
+
+  await assert.rejects(client.call({ account: courier, ...confirmation(account, proof) }), new RegExp(`TooEarly|${toFunctionSelector("TooEarly(uint256)")}`));
+  await client.setNextBlockTimestamp({ timestamp: time });
+  await client.mine({ blocks: 1 });
+  await assert.rejects(client.call({ account: courier, ...confirmation(account, { ...proof, signature: toHex(new Uint8Array(7856)) }) }), new RegExp(`NotSigned|${toFunctionSelector("NotSigned()")}`));
+  await send(confirmation(account, proof));
+  assert.equal(await client.readContract({ address: account, abi: accountAbi, functionName: "dailyKeyHash" }), wanted.dailyKeyHash);
+  assert.equal(await client.readContract({ address: account, abi: accountAbi, functionName: "recoveryKeyHash" }), wanted.recoveryKeyHash);
+  assert.equal(await client.readContract({ address: account, abi: accountAbi, functionName: "nextKeysAt" }), 0n);
 });

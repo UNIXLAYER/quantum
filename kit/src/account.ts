@@ -2,7 +2,7 @@ import {
   concatHex, encodeAbiParameters, encodeFunctionData, getAddress, getCreate2Address, hashTypedData, hexToBigInt, keccak256, parseAbi, toHex,
   stringToHex, zeroAddress, type Address, type Hex,
 } from "viem";
-import { signDigest, type KeyKind, type QuantumKey } from "./keys.ts";
+import { DAILY, isSigned, signDigest, type KeyKind, type QuantumKey } from "./keys.ts";
 
 /** What a quantum account does, where it lives, and what has to be signed for it. */
 
@@ -35,7 +35,8 @@ export const accountAbi = parseAbi([
   "function replaceRecoveryKey(bytes32 keyHash)",
   "function requestNewKeys(bytes32 dailyKeyHash, bytes32 recoveryKeyHash)",
   "function dropNewKeys()",
-  "function confirmNewKeys()",
+  "function confirmNewKeys(uint8 key, bytes publicKey, bytes signature)",
+  "function takeOverDigest() view returns (bytes32)",
   "function voidSignatures()",
   "function voidNonce(uint8 key, uint256 nonce)",
   "event Executed(bytes32 indexed digest, uint256 nonce, uint8 key)",
@@ -133,6 +134,30 @@ export function signMessageHash(key: QuantumKey, message: { chainId: number; acc
 export const NEW_KEYS_DELAY = 7 * 86_400;
 export const NEW_KEYS_WINDOW = 30 * 86_400;
 
+/** A request for the keys of new words. `time` is the moment from which they can take over, as the account has it in `nextKeysAt`. */
+export type TakeOver = { chainId: number; account: Address; dailyKeyHash: Hex; recoveryKeyHash: Hex; time: bigint };
+
+/** What one of the two requested keys signs to take over (EIP-712). It counts for this one request. */
+export function takeOverDigest({ chainId, account, ...message }: TakeOver): Hex {
+  return hashTypedData({
+    domain: domain(chainId, account),
+    types: { TakeOver: [{ name: "dailyKeyHash", type: "bytes32" }, { name: "recoveryKeyHash", type: "bytes32" }, { name: "time", type: "uint256" }] },
+    primaryType: "TakeOver",
+    message,
+  });
+}
+
+/** Proof that somebody has the new words, by either of the two keys. */
+export type NewKeyProof = { key: KeyKind; publicKey: Hex; signature: Hex };
+export function takeOver(key: QuantumKey, request: TakeOver): NewKeyProof {
+  const publicKey = toHex(key.publicKey);
+  if (keccak256(publicKey) !== (key.kind === DAILY ? request.dailyKeyHash : request.recoveryKeyHash)) throw new Error("This is not one of the requested keys");
+  return { key: key.kind, publicKey, signature: toHex(signDigest(key, takeOverDigest(request))) };
+}
+/** The same check the account does, before anything is sent. */
+export const isTakeOver = ({ key, publicKey, signature }: NewKeyProof, request: TakeOver): boolean =>
+  keccak256(publicKey) === (key === DAILY ? request.dailyKeyHash : request.recoveryKeyHash) && isSigned(key, publicKey, takeOverDigest(request), signature);
+
 /** What an owner signs, as a message, to read the orders the courier keeps for them. */
 export const sessionHash = (until: number): Hex => keccak256(stringToHex(`Read my waiting orders at UNIX until ${until}`));
 
@@ -148,8 +173,8 @@ export function delivery(calls: readonly Call[], approval: Approval, account: Ad
   return { to: create.factory, data: encodeFunctionData({ abi: factoryAbi, functionName: "createAndExecute", args: [dailyKeyHash, recoveryKeyHash, [...calls], approval] }) };
 }
 
-/** Puts requested keys in place once their time has come. It needs no signature, so whoever has lost both old keys still gets in. */
-export const confirmation = (account: Address): Transaction => ({ to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "confirmNewKeys" }) });
+/** Puts requested keys in place once their time has come. One of them has signed for it, and anybody can send it. */
+export const confirmation = (account: Address, by: NewKeyProof): Transaction => ({ to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "confirmNewKeys", args: [by.key, by.publicKey, by.signature] }) });
 
 /** Calls and approvals as JSON and back: numbers travel as decimal strings. */
 export type Wire<T> = T extends bigint ? string : T extends readonly (infer U)[] ? Wire<U>[] : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;

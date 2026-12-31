@@ -326,6 +326,10 @@ contract QuantumAccountTest is Base {
         vm.mockCallRevert(ML_DSA, bytes(""), bytes(""));
         vm.expectRevert(QuantumAccount.NotSigned.selector);
         ana.account.execute(calls, approval);
+        // A check that fails and says "yes" in the same breath has failed.
+        vm.mockCallRevert(ML_DSA, bytes(""), abi.encode(uint256(1)));
+        vm.expectRevert(QuantumAccount.NotSigned.selector);
+        ana.account.execute(calls, approval);
         vm.clearMockedCalls();
         ana.account.execute(calls, approval);
     }
@@ -425,10 +429,11 @@ contract QuantumAccountTest is Base {
 
     function _nothingToConfirm() private {
         vm.expectRevert(abi.encodeWithSelector(QuantumAccount.TooEarly.selector, 0));
-        ana.account.confirmNewKeys();
+        ana.account.confirmNewKeys(Key.Daily, "", "");
     }
 
     /// Whoever sends the last step, both keys of the new words are in place after it and the lost paper opens nothing.
+    /// TakeOver.t.sol has the rest of that step.
     function test_lostPaper_newKeysAfterTheWait() public {
         bytes memory daily = _bytes(1952, "daily key of the new words");
         bytes memory recovery = _bytes(32, "recovery key of the new words");
@@ -437,14 +442,15 @@ contract QuantumAccountTest is Base {
         uint256 time = vm.getBlockTimestamp() + 7 days;
         assertEq(ana.account.nextKeysAt(), time);
         vm.warp(time - 1);
+        bytes memory takeOver = _signature(Key.Daily, daily, ana.account.takeOverDigest());
         vm.expectRevert(abi.encodeWithSelector(QuantumAccount.TooEarly.selector, time));
-        ana.account.confirmNewKeys();
+        ana.account.confirmNewKeys(Key.Daily, daily, takeOver);
 
         Call[] memory calls = _one(address(target), 0, _set(1));
         Approval memory order = _approve(ana, Key.Daily, calls, 11, time + 30 days);
         vm.warp(time);
         vm.prank(makeAddr("stranger"));
-        ana.account.confirmNewKeys();
+        ana.account.confirmNewKeys(Key.Daily, daily, takeOver);
         _nothingToConfirm();
 
         vm.expectRevert(QuantumAccount.NotSigned.selector);
@@ -459,15 +465,17 @@ contract QuantumAccountTest is Base {
     }
 
     function test_aForgottenRequestRunsOut() public {
-        _run(ana, Key.Daily, address(ana.account), _request("daily", "recovery"));
+        bytes memory daily = _bytes(1952, "daily key of the new words");
+        _run(ana, Key.Daily, address(ana.account), _request(daily, "recovery"));
+        bytes memory takeOver = _signature(Key.Daily, daily, ana.account.takeOverDigest());
         uint256 last = vm.getBlockTimestamp() + 37 days;
         vm.warp(last);
         uint256 snapshot = vm.snapshotState();
-        ana.account.confirmNewKeys();
+        ana.account.confirmNewKeys(Key.Daily, daily, takeOver);
         vm.revertToState(snapshot);
         vm.warp(last + 1);
         vm.expectRevert(abi.encodeWithSelector(QuantumAccount.Expired.selector, last));
-        ana.account.confirmNewKeys();
+        ana.account.confirmNewKeys(Key.Daily, daily, takeOver);
         _run(ana, Key.Recovery, address(target), _set(2));
         _run(ana, Key.Daily, address(ana.account), _request("daily", "recovery")); // and can be made again
         assertEq(ana.account.nextKeysAt(), last + 1 + 7 days);

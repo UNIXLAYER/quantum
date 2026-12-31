@@ -58,6 +58,8 @@ contract QuantumAccount {
         "Execute(Call[] calls,uint256 nonce,uint256 deadline,address courier,uint256 epoch)Call(address target,uint256 value,bytes data)"
     );
     bytes32 private constant MESSAGE_TYPEHASH = keccak256("Message(bytes32 hash,uint256 epoch)");
+    bytes32 private constant TAKE_OVER_TYPEHASH =
+        keccak256("TakeOver(bytes32 dailyKeyHash,bytes32 recoveryKeyHash,uint256 time)");
 
     address private immutable FACTORY;
     SlhDsaVerifier private immutable VERIFIER;
@@ -206,15 +208,26 @@ contract QuantumAccount {
     }
 
     /// @notice Puts the two requested keys in place once the wait is over. Everything signed before is void.
-    /// @dev Anybody can send this, so the owner gets in even if X Layer's check for the daily key should be gone by
-    ///      then. A request that nobody came back for runs out.
-    function confirmNewKeys() external {
+    /// @dev One of the two has to sign for it: proof that somebody really has the new words. Otherwise a stranger could
+    ///      finish a request with a slip on its paper, and nobody would ever get in again. Either key will do, so it
+    ///      works even if X Layer's check for the daily key should be gone by then. Anybody can deliver it.
+    function confirmNewKeys(Key key, bytes calldata publicKey, bytes calldata signature) external {
+        // Not from inside a batch: what is left of it would still run for the key that has just been replaced.
+        if (_signer != 0) revert Busy();
         uint256 time = nextKeysAt;
         if (time == 0 || block.timestamp < time) revert TooEarly(time);
         if (block.timestamp > time + NEW_KEYS_WINDOW) revert Expired(time + NEW_KEYS_WINDOW);
         (bytes32 daily, bytes32 recovery) = (nextDailyKeyHash, nextRecoveryKeyHash);
+        if (!_isSignedBy(key == Key.Daily ? daily : recovery, key, takeOverDigest(), publicKey, signature)) {
+            revert NotSigned();
+        }
         _clearRequest();
         _setKeys(daily, recovery);
+    }
+
+    /// @notice What one of the two requested keys has to sign for `confirmNewKeys`.
+    function takeOverDigest() public view returns (bytes32) {
+        return _typed(keccak256(abi.encode(TAKE_OVER_TYPEHASH, nextDailyKeyHash, nextRecoveryKeyHash, nextKeysAt)));
     }
 
     /// @notice Voids everything signed so far, waiting orders included. The daily key can only void its own signatures.
@@ -277,10 +290,16 @@ contract QuantumAccount {
         view
         returns (bool)
     {
-        if (key == Key.Daily) {
-            return keccak256(publicKey) == dailyKeyHash && PostQuantum.mlDsa65(publicKey, signature, digest);
-        }
-        if (keccak256(publicKey) != recoveryKeyHash) return false;
+        return _isSignedBy(key == Key.Daily ? dailyKeyHash : recoveryKeyHash, key, digest, publicKey, signature);
+    }
+
+    function _isSignedBy(bytes32 keyHash, Key key, bytes32 digest, bytes calldata publicKey, bytes calldata signature)
+        private
+        view
+        returns (bool)
+    {
+        if (keccak256(publicKey) != keyHash) return false;
+        if (key == Key.Daily) return PostQuantum.mlDsa65(publicKey, signature, digest);
         // X Layer can switch its checks off. The recovery key goes on working all the same, whatever the network says
         // then: anything but a yes is checked once more by a contract that only needs SHA-256.
         return PostQuantum.slhDsa128s(publicKey, signature, digest) || VERIFIER.verify(publicKey, digest, signature);
