@@ -165,6 +165,7 @@ There before: the launchpad itself, with its contracts, its site and its market 
 - Whoever delivers a batch picks the gas limit. A target that carries on when one of its own inner calls fails can be given too little gas, so that the inner call fails and the batch still counts as carried out. Put what you expect at least into the call itself, as every trade here does.
 - Contracts that send OKB with only 2,300 gas cannot pay an account that exists, because its proxy needs slightly more. The same goes for wallets that insist on a limit of 21,000 gas. Unwrapping WOKB inside the account's own batch works.
 - An account's address follows from the factory and its first two keys. If the same factory ever stood at the same address on another chain, those first keys would open the account there, also if they were replaced here.
+- X Layer lets an upgraded address take its upgrade back. The site shows what holds at the moment, and Quantum Perps looks when somebody joins. Orders are signed with the ML-DSA-65 trading key either way.
 - Nothing on X Layer tells whether two accounts belong to the same person. An account costs nothing, so a season alone is no proof of a person.
 - There was no outside audit. The code was read twice from an attacker's side during the event. What was found is fixed, with tests, or listed here.
 
