@@ -1,0 +1,151 @@
+# UNIX quantum accounts
+
+A quantum account is an X Layer account that only post-quantum keys can open. X Layer checks every signature itself, with the two checks it has had since 23 December 2026. On [unixlayer.fun](https://unixlayer.fun), a launchpad on X Layer, one such account does everything: launch a coin, buy, sell, place orders that wait, claim fees, receive dividends, also for the coins that were there before.
+
+Why now: an ordinary address shows its public key to everybody with its first transaction. No quantum computer that could work out the private key from it exists today, but what is shown cannot be taken back.
+
+## What is different about it
+
+- **One account for everything.** The keys guard the coins, the trades, the orders and the creator's fees, not a single document or a single vault.
+- **No elliptic curve key has any power over it.** That includes recovery. There is no owner, no admin, no guardian and no upgrade.
+- **Two keys that rest on different mathematics.** The daily key is ML-DSA-65 (lattices), the recovery key is SLH-DSA-SHA2-128s (hash functions alone). If one of the two should ever fall, the other still stands.
+- **Orders that wait, signed post-quantum.** Limit, stop, take profit and stop as a pair, and buys on a schedule. They are signed once and carried out later, exactly as signed or not at all.
+- **Nicer to use than an ordinary wallet.** Unlock once with a passkey or a password, then trade without popups and without paying gas.
+- **It shows where everybody else stands.** The exposure page says for any address since when its public key has been public. Addresses that were upgraded in place through OKX are recognised from the network's own contract and count as post-quantum too, on coin pages as well.
+
+## How it works
+
+**The keys.** 24 words (256 bits) give both keys. The daily key follows the derivation that OKX Wallet uses for its own ML-DSA-65 keys, `m/44'/60'/35699'/0'/index'`, so the same words give the same key there. The device keeps only the seed of the daily key, encrypted with AES-256-GCM under a passkey (PRF) or a password (PBKDF2, 1,000,000 rounds). The recovery key exists on paper and is worked out for the seconds in which it signs.
+
+**The account.** A small proxy (ERC-1167) made with CREATE2. Its address follows from the hashes of the first two public keys, so it is known, and can receive, before the account exists. The first signed action creates it. The contract stores only `keccak256` of each public key.
+
+**What is signed.** An EIP-712 digest over the whole batch of calls:
+
+```
+Execute(Call[] calls,uint256 nonce,uint256 deadline,address courier,uint256 epoch)
+Call(address target,uint256 value,bytes data)
+domain: name "UNIX Quantum Account", version "1", chainId, verifyingContract = the account
+```
+
+**Nonces and epochs.** Nonces are drawn at random, so orders can wait next to what happens now. Each key has its own nonces and its own epoch. A new epoch voids everything that key signed before, and every change of a key starts new ones.
+
+**The courier.** A service with one ordinary wallet and a little OKB in it. It delivers signed batches and pays the gas. It has no say: change one bit and the account refuses the batch. If the courier is away, any other wallet can deliver the same signature.
+
+**Orders.** A batch whose first call is a condition: the coin's price in Uniswap v4 is at or beyond a limit, or a moment has come. The swap in the same batch carries its worst acceptable price. An order names the courier that may deliver it, because whoever delivers an order also picks the moment, and could make one. The courier keeps orders private until they are carried out, and shows them only to whoever signs for them. A cancelled order is void on X Layer itself.
+
+**Pairs.** Take profit and stop are signed under one nonce. X Layer lets the first one through and refuses the other, without anybody watching over it.
+
+**A lost or stolen device.** The recovery key puts a new daily key in place at once.
+
+**Lost paper.** The daily key can ask for the two keys of new words. They take over after seven days, and until then the present keys can stop it.
+
+**Handing on creator fees.** Only the recovery key can do it, so a stolen device does not cost a creator the income of a coin.
+
+## What it uses of X Layer
+
+| Part | Address | Used for |
+| --- | --- | --- |
+| ML-DSA-65 check | `0x786c617965720000000000000000000000000100` | every action signed with the daily key |
+| SLH-DSA-SHA2-128s check | `0x786c617965720000000000000000000000000101` | every action signed with the recovery key |
+| EoaPolicy | `0x97cfa1f04861fec1d3093caae908261fbe4e61ae` | recognising addresses that gave up their old key |
+| Network switches | `0x786C617965720000000000000000000000000000` | the scripts here read whether both checks are switched on |
+| X Layer's SDK `xlayer-pqc` 0.1.0 | [okx/xlayer-sdk](https://github.com/okx/xlayer-sdk/tree/main/pqc) | keys, signatures and local checks, in the browser, the courier and the scripts |
+
+The SDK is not on npm, so an unchanged copy lies in `kit/vendor/xlayer-pqc`, taken from commit `31161954c8c279276aecb7c260dc286ca70750cb`. Its `package.json` says "MIT OR Apache-2.0"; the repository has no licence file.
+
+## The contracts
+
+| Contract | Address on X Layer (chain 196) | What it is |
+| --- | --- | --- |
+| `QuantumFactory` | filled in at deployment | creates accounts and numbers them |
+| `QuantumAccount` | filled in at deployment | the code every account runs |
+| `SlhDsaVerifier` | filled in at deployment | checks the recovery key with SHA-256 alone, should the network's check be switched off |
+| `OrderConditions` | filled in at deployment | the conditions that orders start with |
+
+Solidity 0.8.35, optimizer with 10,000 runs through IR, for Cancun. The addresses also stand in `deployments/196.json`.
+
+## Check it yourself
+
+You need Node 22.18 or later and [Foundry](https://getfoundry.sh).
+
+```bash
+npm ci
+npm run test:contracts   # the contracts, also against the live UNIX and Uniswap contracts on a fork of X Layer
+npm test                 # keys, signatures and the courier on a local copy of X Layer
+npm run test:network     # asks the real X Layer, nothing is sent
+```
+
+Any transaction of a quantum account can be taken apart from the outside. The script reads it from a public X Layer endpoint, works out again what was signed, and asks both X Layer's SDK and X Layer itself about the signature, once as it is and once with one bit changed:
+
+```bash
+npm run verify -- 0x<transaction>
+npm run verify -- --account 0x<account>
+```
+
+It ends with exit code 1 if anything does not hold. `npm run deploy` rehearses the deployment on the state X Layer has at that moment and sends nothing.
+
+On the site:
+
+1. Open [Quantum](https://unixlayer.fun/quantum), create an account, write down the 24 words, lock it with a passkey or a password
+2. Send it a little OKB, then launch a coin or buy one. No popup, no gas
+3. Follow "Receipt": the signature is there byte by byte. Touch one to change a bit, and X Layer is asked again
+4. On a coin page choose Limit, Stop, TP/SL or DCA, and find the order under Quantum
+5. Under Keys, put a new daily key in place with the 24 words. The address stays the same
+6. Open [Exposure](https://unixlayer.fun/exposure) and look up any address
+
+To run all of it on your own computer, `npm run local` starts a copy of X Layer, the courier and a feed. A copy cannot run X Layer's checks, so there a stand-in says yes only to what the SDK has checked first.
+
+## What it costs
+
+Measured on 31 December 2026 by simulation on the live state of X Layer, at the network's gas price of 0.02 gwei:
+
+| | Gas | OKB |
+| --- | --- | --- |
+| Deploying all contracts | 2,713,372 | 0.000054 |
+| Creating an account and making a payment | 306,997 | 0.0000061 |
+| Creating an account and launching a coin | 1,312,426 | 0.000026 |
+| Claiming creator fees | 340,249 | 0.0000068 |
+| Handing on fee rights with the recovery key | 345,380 | 0.0000069 |
+| The recovery key's check as a contract, without the network's | 1,111,511 | 0.000022 |
+
+UNIX pays the courier's gas. A trade costs it well under a tenth of a cent, and trades from quantum accounts pay the same trading tax as all others, of which UNIX keeps its usual share. The courier has a budget per caller and per day, so nobody can empty it.
+
+## What was built when
+
+Built during the event, from 30 December 2026: everything in this repository and the pages for it on the site, which are Quantum, Keys, Receipt, Exposure, moving a wallet in, and the order types on coin pages.
+
+There before: the launchpad itself, with its contracts, its site and its market feed, live on X Layer since 27 December 2026.
+
+## Limits, plainly
+
+**What a thief can do**
+
+- With the **daily key**: spend what is in the account, and set token approvals that outlive the key. After replacing a stolen key, look for approvals you did not give and take them back. A thief cannot hand on creator fees or lock out the recovery key.
+- With the **24 words**: everything. Whoever sees the paper has both keys.
+- With the **daily key and seven days nobody looks**: ask for new keys, wait, and take over for good. The owner can stop it at any time before, with either key. The wait protects only an owner who looks.
+- With the **courier's wallet**: hold orders back, or pick a bad moment among those that meet the condition. The worst price is part of what was signed.
+
+**What depends on somebody else**
+
+- Orders depend on the courier's wallet. If that wallet is ever replaced, waiting orders lapse and have to be signed again. Everything else can go through any wallet.
+- X Layer can switch its checks off. Without the one for ML-DSA-65 the daily key stops working. The recovery key goes on through `SlhDsaVerifier`, at the higher price above.
+- The page that signs is a web page. Whoever could change it could ask for a signature on something else. Receipts and `npm run verify` show afterwards what was signed, from X Layer alone.
+- The account's key is post-quantum. How X Layer itself orders blocks and bridges funds is not changed by it.
+
+**What to know before building on it**
+
+- Whoever delivers a batch picks the gas limit. A target that carries on when one of its own inner calls fails can be given too little gas, so that the inner call fails and the batch still counts as carried out. Put what you expect at least into the call itself, as every trade here does.
+- Contracts that send OKB with only 2,300 gas cannot pay an account that exists, because its proxy needs slightly more. The same goes for wallets that insist on a limit of 21,000 gas. Unwrapping WOKB inside the account's own batch works.
+- An account's address follows from the factory and its first two keys. If the same factory ever stood at the same address on another chain, those first keys would open the account there, also if they were replaced here.
+- There was no outside audit. The code was read twice from an attacker's side during the event. What was found is fixed, with tests, or listed here.
+
+## Where things are
+
+| | |
+| --- | --- |
+| `contracts/` | the account, its factory, the conditions, the fallback check, and their tests |
+| `kit/` | keys from words, digests, signatures, addresses, transactions. The site and the courier use the same files |
+| `courier/` | the service that delivers and keeps orders. Its settings are listed in `Dockerfile` |
+| `scripts/` | the local run, the deployment, the verification |
+
+Made by UNIX, [@unixlayer](https://x.com/unixlayer)

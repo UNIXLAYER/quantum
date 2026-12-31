@@ -1,0 +1,8 @@
+# Only what the courier runs on goes into its image.
+*
+!package.json
+!package-lock.json
+!kit/src
+!kit/vendor
+!courier/src
+!deployments/196.json
