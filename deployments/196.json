@@ -13,5 +13,16 @@
   "compiler": "0.8.35+commit.47b9dedd",
   "commit": "6c0b13d2504430e95da5fea5150f783bef39d3b6",
   "courier": "",
-  "courierWallet": ""
+  "courierWallet": "",
+  "perps": "0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4",
+  "desk": "0x3A1fb7c7F7c02A5a256bB0958afb774F8B3B5952",
+  "season": {
+    "start": 1798703398,
+    "end": 1799254799,
+    "block": 79934365,
+    "transactions": {
+      "season": "0x8533d373a6d6db345fa8f90960e27168c507e66e42469718c6370c1c2b14ef6a"
+    },
+    "commit": "10e636df7b0236a3c2c31ec03d3738d2f5863721"
+  }
 }
