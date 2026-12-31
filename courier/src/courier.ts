@@ -1,0 +1,278 @@
+import { createHash, randomBytes } from "node:crypto";
+import {
+  BaseError, createPublicClient, createWalletClient, decodeErrorResult, decodeFunctionData, defineChain, http, isAddressEqual, keccak256, parseAbi, stringToHex,
+  type Address, type Hex, type LocalAccount, type PublicClient, type Transport, type WalletClient, type Chain,
+} from "viem";
+import { accountAbi, accountAddress, delivery, executeDigest, factoryAbi, fromWire, messageDigest, toWire, type Call, type FirstKeys, type Signed } from "../../kit/src/account.ts";
+import { conditionsAbi } from "../../kit/src/orders.ts";
+import { DAILY, isSigned, networkCheck } from "../../kit/src/keys.ts";
+import { COIN_CALLS, LIMITS, NETWORK, type Limits, type QuantumContracts } from "./config.ts";
+import type { Order, Store } from "./store.ts";
+
+/**
+ * Carries signed calls to X Layer and pays the gas. It holds one ordinary
+ * wallet with a little OKB in it and has no power over any account: change one
+ * bit of what an owner signed and the account refuses it.
+ */
+
+/** Something the page can show as it is. */
+export class Refusal extends Error {}
+
+const ZERO: Hex = `0x${"00".repeat(32)}`;
+const now = () => Math.floor(Date.now() / 1000);
+const same = (a: Address, b: Address) => isAddressEqual(a, b);
+const selector = (data: Hex) => data.slice(0, 10).toLowerCase() as Hex;
+
+type Keys = FirstKeys & { epoch: bigint; exists: boolean };
+export type Setup = { rpc: string; wallet: LocalAccount; contracts: QuantumContracts; store: Store; limits?: Partial<Limits>; log?: (text: string) => void; beforeCheck?: (check: { to: Hex; data: Hex }) => Promise<void>; pollingInterval?: number };
+
+export class Courier {
+  readonly address: Address;
+  private readonly limits: Limits;
+  private readonly log: (text: string) => void;
+  private readonly client: PublicClient;
+  private readonly sender: WalletClient<Transport, Chain, LocalAccount>;
+  private readonly targets: Address[];
+  private queue: Promise<unknown> = Promise.resolve();
+  private nextNonce = 0;
+  private sessions = new Map<string, { account: Address; until: number }>();
+  private readonly setup: Setup;
+
+  constructor(setup: Setup) {
+    this.setup = setup;
+    const chain = defineChain({ id: NETWORK.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: [setup.rpc] } }, contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } } });
+    const transport = http(setup.rpc, { timeout: 15_000, retryCount: 2 });
+    this.address = setup.wallet.address;
+    this.limits = { ...LIMITS, ...setup.limits };
+    this.log = setup.log ?? (() => {});
+    this.client = createPublicClient({ chain, transport, pollingInterval: setup.pollingInterval ?? 1_000, batch: { multicall: { wait: 8 } } });
+    this.sender = createWalletClient({ chain, transport, account: setup.wallet });
+    this.targets = [NETWORK.factory, NETWORK.hook, NETWORK.pairFactory, NETWORK.pairHook, NETWORK.router, NETWORK.permit2, setup.contracts.conditions];
+  }
+
+  // ---------------------------------------------------------------- checks
+
+  /** Why the courier will not pay for these calls. An owner can still send them with a wallet of their own. */
+  private refusal(account: Address, calls: Call[]): string | null {
+    for (const { target, data } of calls) {
+      if (data === "0x" || same(target, account) || this.targets.some((known) => same(known, target))) continue;
+      if (!COIN_CALLS.includes(selector(data))) return "The courier only carries trades, launches, claims and transfers";
+    }
+    return null;
+  }
+
+  /** The keys an account has right now, on chain or, before it exists, as its address says. */
+  private async keysOf(account: Address, first?: FirstKeys): Promise<Keys> {
+    const { factory } = this.setup.contracts;
+    if (await this.client.readContract({ address: factory, abi: factoryAbi, functionName: "isAccount", args: [account] })) {
+      const read = <T extends "dailyKeyHash" | "recoveryKeyHash" | "epoch">(functionName: T) => this.client.readContract({ address: account, abi: accountAbi, functionName });
+      const [dailyKeyHash, recoveryKeyHash, epoch] = await Promise.all([read("dailyKeyHash"), read("recoveryKeyHash"), read("epoch")]);
+      return { dailyKeyHash: dailyKeyHash as Hex, recoveryKeyHash: recoveryKeyHash as Hex, epoch: epoch as bigint, exists: true };
+    }
+    if (!first || !same(accountAddress({ chainId: NETWORK.chainId, ...this.setup.contracts }, first), account)) throw new Refusal("There is no quantum account at this address");
+    return { ...first, epoch: 0n, exists: false };
+  }
+
+  private async check(account: Address, { calls, approval }: Signed, first?: FirstKeys): Promise<Keys> {
+    const keys = await this.keysOf(account, first);
+    const refusal = this.refusal(account, calls);
+    if (refusal) throw new Refusal(refusal);
+    if (approval.deadline < BigInt(now())) throw new Refusal("The signature has run out, sign again");
+    const digest = executeDigest({ chainId: NETWORK.chainId, account, calls, nonce: approval.nonce, deadline: approval.deadline, epoch: keys.epoch });
+    const wanted = approval.key === DAILY ? keys.dailyKeyHash : keys.recoveryKeyHash;
+    if (wanted === ZERO || keccak256(approval.publicKey) !== wanted || !isSigned(approval.key, approval.publicKey, digest, approval.signature)) {
+      throw new Refusal("The signature does not belong to this account");
+    }
+    await this.setup.beforeCheck?.(networkCheck(approval.key, approval.publicKey, digest, approval.signature));
+    return keys;
+  }
+
+  private meter(account: Address, caller: string, fresh: boolean) {
+    const { store } = this.setup;
+    const window = now() - 600;
+    if (store.since(window, { account }).count >= this.limits.perAccount || store.since(window, { caller }).count >= this.limits.perCaller) throw new Refusal("Too many at once, try again in a few minutes");
+    const day = now() - 86_400;
+    if (fresh && store.since(day, { caller }).fresh >= this.limits.newPerCaller) throw new Refusal("Too many new accounts from here today");
+    if (store.since(day).spent >= this.limits.perDay) throw new Refusal("The courier has used up its gas for today. Send this with a wallet of your own");
+  }
+
+  // ---------------------------------------------------------------- carrying out
+
+  /** Carries out signed calls now. Answers with the transaction once X Layer has taken it. */
+  async deliver(input: { account: Address; keys?: FirstKeys; signed: unknown; caller: string }): Promise<Hex> {
+    const signed = read(() => fromWire(input.signed));
+    const keys = await this.check(input.account, signed, input.keys);
+    this.meter(input.account, input.caller, !keys.exists);
+    return this.carry(input.account, signed, keys, input.caller);
+  }
+
+  private async carry(account: Address, { calls, approval }: Signed, keys: Keys, caller: string): Promise<Hex> {
+    const transaction = delivery(calls, approval, account, keys.exists ? undefined : { factory: this.setup.contracts.factory, keys: { dailyKeyHash: keys.dailyKeyHash, recoveryKeyHash: keys.recoveryKeyHash } });
+    // The estimate is the dry run: what would fail is refused here and costs nobody anything.
+    const needed = await this.client.estimateGas({ account: this.address, ...transaction }).catch((error) => { throw new Refusal(explain(error)); });
+    // A trade that lands first can leave ours with more to do. Gas that is not used is not paid.
+    const gas = needed + needed / 4n + 400_000n;
+    if (gas > this.limits.gas) throw new Refusal("This takes more gas than the courier pays for. Send it with a wallet of your own");
+    const hash = await this.send({ ...transaction, gas });
+    this.setup.store.addDelivery({ hash, account, caller, created: now(), fresh: !keys.exists, spent: needed * (await this.client.getGasPrice().catch(() => 20_000_000n)) });
+    this.client.waitForTransactionReceipt({ hash, timeout: 120_000 }).then(
+      (receipt) => this.setup.store.setDelivery(hash, receipt.status === "success" ? "done" : "failed", receipt.gasUsed * receipt.effectiveGasPrice),
+      (error) => this.log(`no receipt for ${hash}: ${short(error)}`),
+    );
+    this.log(`${account} ${keys.exists ? "" : "(new) "}${hash}`);
+    return hash;
+  }
+
+  /** One transaction after the other, so two of them never take the same nonce. */
+  private send(transaction: { to: Address; data: Hex; gas: bigint }): Promise<Hex> {
+    const next = this.queue.then(async () => {
+      for (let tries = 0; ; tries++) {
+        const pending = await this.client.getTransactionCount({ address: this.address, blockTag: "pending" });
+        const nonce = tries ? pending : Math.max(pending, this.nextNonce);
+        try {
+          const hash = await this.sender.sendTransaction({ ...transaction, nonce });
+          this.nextNonce = nonce + 1;
+          return hash;
+        } catch (error) {
+          if (/insufficient funds/i.test(short(error))) throw new Refusal("The courier is out of gas money. Send this with a wallet of your own");
+          if (tries || !/nonce/i.test(short(error))) throw error;
+        }
+      }
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  // ---------------------------------------------------------------- orders
+
+  /** Keeps signed calls until their condition holds. */
+  async placeOrder(input: { account: Address; keys?: FirstKeys; signed: unknown; note: string }): Promise<string> {
+    const signed = read(() => fromWire(input.signed));
+    await this.check(input.account, signed, input.keys);
+    if (!condition(signed.calls[0], this.setup.contracts.conditions)) throw new Refusal("An order starts with the condition it waits for");
+    if (signed.approval.deadline > BigInt(now() + this.limits.orderLife)) throw new Refusal("An order can wait for 30 days at most");
+    if (input.note.length > 600) throw new Refusal("The note is too long");
+    if (this.setup.store.ordersOf(input.account, 200).filter((order) => order.state === "waiting").length >= this.limits.orders) throw new Refusal(`An account can have ${this.limits.orders} orders waiting`);
+    const id = randomBytes(12).toString("hex");
+    try {
+      this.setup.store.addOrder({ id, account: input.account, note: input.note, signed: JSON.stringify(toWire(signed)), nonce: signed.approval.nonce.toString(), deadline: Number(signed.approval.deadline), created: now() });
+    } catch { throw new Refusal("This order is already waiting"); }
+    this.log(`${input.account} placed an order`);
+    return id;
+  }
+
+  /** Orders are read with a signature: a stop price is nobody else's business. */
+  async openSession(input: { account: Address; keys?: FirstKeys; until: number; kind: 0 | 1; publicKey: Hex; signature: Hex }): Promise<string> {
+    if (!Number.isInteger(input.until) || input.until < now() || input.until > now() + 86_400) throw new Refusal("A session lasts a day at most");
+    const keys = await this.keysOf(input.account, input.keys);
+    const digest = messageDigest({ chainId: NETWORK.chainId, account: input.account, hash: sessionHash(input.until), epoch: keys.epoch });
+    if (keccak256(input.publicKey) !== (input.kind === DAILY ? keys.dailyKeyHash : keys.recoveryKeyHash) || !isSigned(input.kind, input.publicKey, digest, input.signature)) throw new Refusal("The signature does not belong to this account");
+    for (const [token, session] of this.sessions) if (session.until < now()) this.sessions.delete(token);
+    const token = randomBytes(24).toString("hex");
+    this.sessions.set(token, { account: input.account, until: input.until });
+    return token;
+  }
+
+  orders(token: string): Omit<Order, "signed">[] {
+    const session = this.sessions.get(token);
+    if (!session || session.until < now()) throw new Refusal("Sign in again to see your orders");
+    return this.setup.store.ordersOf(session.account).map(({ signed: _private, ...order }) => order);
+  }
+
+  /** One round over everything that waits. */
+  async tick(): Promise<void> {
+    const open = this.setup.store.openOrders();
+    if (!open.length) return;
+    const usable = await Promise.all(open.map((order) => this.client.readContract({ address: order.account, abi: accountAbi, functionName: "isNonceUsed", args: [BigInt(order.nonce)] }).catch(() => null)));
+    const waiting: { order: Order; signed: Signed; met: Promise<boolean> }[] = [];
+    for (const [i, order] of open.entries()) {
+      if (order.state === "sent") {
+        const receipt = await this.client.getTransactionReceipt({ hash: order.hash! }).catch(() => null);
+        if (receipt) this.setup.store.setOrder(order.id, receipt.status === "success" ? "done" : "waiting");
+      } else if (usable[i]) this.setup.store.setOrder(order.id, "cancelled");
+      else if (order.deadline < now()) this.setup.store.setOrder(order.id, "expired");
+      else {
+        const signed = fromWire(JSON.parse(order.signed));
+        waiting.push({ order, signed, met: this.holds(signed.calls[0]) });
+      }
+    }
+    for (const { order, signed, met } of waiting) {
+      if (!(await met)) continue;
+      try {
+        const keys = await this.check(order.account, signed);
+        this.setup.store.setOrder(order.id, "sent", { hash: await this.carry(order.account, signed, keys, "order") });
+      } catch (error) {
+        // A price that is met for a moment, or a wallet that is short of coins right now: it goes on waiting.
+        if (!(error instanceof Refusal)) this.log(`order ${order.id}: ${short(error)}`);
+        else if (/does not belong/.test(error.message)) this.setup.store.setOrder(order.id, "cancelled", { why: "The account's keys changed or its signatures were voided" });
+        else if (order.why !== error.message) this.setup.store.setOrder(order.id, "waiting", { why: error.message });
+      }
+    }
+  }
+
+  /** Asks the condition itself. Reads made at the same moment travel as one. */
+  private async holds(call: Call): Promise<boolean> {
+    const { functionName, args } = decodeFunctionData({ abi: conditionsAbi, data: call.data });
+    return this.client.readContract({ address: call.target, abi: conditionsAbi, functionName, args } as never).then(() => true, () => false);
+  }
+
+  async status() {
+    const { factory } = this.setup.contracts;
+    const [balance, accounts] = await Promise.all([this.client.getBalance({ address: this.address }), this.client.readContract({ address: factory, abi: factoryAbi, functionName: "accountCount" })]);
+    return { contracts: this.setup.contracts, courier: this.address, ready: balance > 200_000_000_000_000n, accounts: Number(accounts), delivered: this.setup.store.delivered() };
+  }
+}
+
+/** What an owner signs to read their waiting orders. */
+export const sessionHash = (until: number): Hex => keccak256(stringToHex(`Read my waiting orders at UNIX until ${until}`));
+/** Callers are counted, not kept: only a hash with a day's salt is stored. */
+const salt = randomBytes(16);
+export const callerId = (ip: string) => createHash("sha256").update(salt).update(ip).digest("hex").slice(0, 24);
+
+function condition(call: Call | undefined, conditions: Address): boolean {
+  if (!call || !same(call.target, conditions)) return false;
+  try { return ["sqrtPriceAtMost", "sqrtPriceAtLeast", "notBefore"].includes(decodeFunctionData({ abi: conditionsAbi, data: call.data }).functionName); } catch { return false; }
+}
+
+function read<T>(parse: () => T): T {
+  try { return parse(); } catch (error) { throw new Refusal(`The request could not be read: ${(error as Error).message}`); }
+}
+
+const short = (error: unknown) => (error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ""}` : String((error as Error)?.message ?? error)).slice(0, 300);
+
+const reasons = [
+  ...accountAbi,
+  ...parseAbi([
+    "error PriceNotReached(uint160 sqrtPriceX96)", "error V4TooLittleReceived(uint256 minAmountOutReceived, uint256 amountReceived)", "error TransactionDeadlinePassed()", "error InsufficientBalance()",
+    "error AllowanceExpired(uint256 deadline)", "error InsufficientAllowance(uint256 amount)", "error NotFeeRecipient(address caller, address recipient)", "error FirstBuyRouteFailed(uint256 received, uint256 minimum)",
+    "error Error(string message)",
+  ]),
+];
+const WORDS: Record<string, string> = {
+  V4TooLittleReceived: "The price moved past your limit",
+  PriceNotReached: "The price is not there yet",
+  TransactionDeadlinePassed: "The trade ran out of time, sign again",
+  FirstBuyRouteFailed: "The price moved before the first buy went through. Try again",
+  NeedsRecoveryKey: "This needs the recovery key",
+  NonceUsed: "This was already carried out",
+  NotSigned: "X Layer did not accept the signature",
+  Expired: "The signature has run out, sign again",
+  NotFeeRecipient: "This account does not hold the fees of that coin",
+  InsufficientBalance: "The account does not hold enough",
+  NoContract: "There is no contract at that address",
+};
+
+/** The reason a dry run failed, in words. */
+function explain(error: unknown): string {
+  const found = error instanceof BaseError ? error.walk((cause) => typeof (cause as { data?: unknown }).data === "string" && String((cause as { data?: unknown }).data).startsWith("0x")) : null;
+  const data = (found as { data?: Hex } | null)?.data ?? (/0x[0-9a-f]{8,}/i.exec(short(error))?.[0] as Hex | undefined);
+  if (data && data.length >= 10) {
+    try {
+      const { errorName, args } = decodeErrorResult({ abi: reasons, data });
+      if (errorName === "Error") return `The network refused it: ${String(args?.[0]).slice(0, 120)}`;
+      return WORDS[errorName] ?? `The network refused it: ${errorName}`;
+    } catch { /* a reason we have no words for */ }
+  }
+  if (/insufficient|exceeds the balance|OutOfFund/i.test(short(error))) return "The account does not hold enough OKB";
+  return "This would fail right now, so it was not sent";
+}

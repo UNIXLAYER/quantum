@@ -1,0 +1,26 @@
+{
+  "name": "unix-quantum",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Post-quantum accounts for X Layer: contracts, keys, courier",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=2 kit/test/keys.test.ts kit/test/contracts.test.ts courier/test/*.test.ts",
+    "test:network": "node --test kit/test/network.test.ts",
+    "test:contracts": "cd contracts && forge test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "@scure/bip39": "1.6.0",
+    "viem": "2.55.10"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3"
+  }
+}
