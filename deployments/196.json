@@ -12,8 +12,9 @@
   },
   "compiler": "0.8.35+commit.47b9dedd",
   "commit": "6c0b13d2504430e95da5fea5150f783bef39d3b6",
-  "courier": "",
-  "courierWallet": "",
+  "courier": "https://courier.unixlayer.fun",
+  "courierWallet": "0xbAd92984f99782c87eFBa0470bf2B75627BC7ACf",
+  "perpsService": "https://perps.unixlayer.fun",
   "perps": "0xf6BBC3206E58Ff947D93D02bec19778cF358DeA4",
   "desk": "0x3A1fb7c7F7c02A5a256bB0958afb774F8B3B5952",
   "season": {
