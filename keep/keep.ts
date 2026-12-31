@@ -75,8 +75,14 @@ export function connect(url: string, ca?: string): Sql {
 
 /** Rises when the notes or the tables on the other side are built differently, so that everything is sent again. */
 const FORMAT = 1;
-/** Rows in one delivery. Whatever changes in a moment fits in, so a delivery is whole nearly always. */
-const DELIVERY = 20_000;
+/**
+ * Rows in one delivery, and the most if they come faster than that. Reading a thousand takes the thread about six
+ * milliseconds. Whatever changes in a moment fits in, so a delivery is whole nearly always.
+ */
+const DELIVERY = 2_000;
+const MOST = 10_000;
+/** Characters in one delivery, for rows that are long. */
+const LENGTH = 8_000_000;
 /** Rows and characters in one statement. */
 const BATCH = 1_000;
 const BATCH_LENGTH = 1_000_000;
@@ -306,6 +312,22 @@ class NotEnough extends Error {}
 class Replaced extends Error {}
 
 type Changes = { table: Table; rows: Record<string, string>[]; gone: string[] };
+/** What goes out at once: the file at one moment, as far as it has changed. */
+type Cargo = {
+  moment: number;
+  changes: Changes[];
+  /** The notes behind the changes, each as its rowid and its `_n`. */
+  notes: Map<Table, Value[]>;
+  /** Whether that is everything there was. */
+  whole: boolean;
+  everything: boolean;
+  /** What a file holds besides its rows: the version its service gave it, and the numbers it has given out. */
+  extra: string;
+  /** How many rows each table has, if they are to be compared. */
+  counts: bigint[] | null;
+  /** What every row is called, if some may have gone without a note. */
+  names: Map<Table, Set<string>> | null;
+};
 
 /** Changes that go over in one statement, since every statement is a round trip. */
 class Parcel {
@@ -335,8 +357,6 @@ class Parcel {
 
 class Keeper {
   private readonly db: DatabaseSync;
-  /** For questions from outside while a delivery is reading. */
-  private readonly view: DatabaseSync;
   private readonly schema: string;
   private readonly name: string | null;
   private readonly sql: Sql;
@@ -347,6 +367,7 @@ class Keeper {
 
   private tables: Table[] = [];
   private version = 0n;
+  private book = "";
   private marks: string[] = [];
   /** Whether the other side was as it should be a moment ago. If not, it is looked at first. */
   private sure = false;
@@ -368,7 +389,6 @@ class Keeper {
     if (!existsSync(file)) throw new Error(`There is no ${file} to keep`);
     this.db = open(file);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL");
-    this.view = open(file);
     atomic(this.db, () => this.survey());
     // From here on this thread waits for no lock: whoever holds it may need the thread to let go of it.
     this.db.exec("PRAGMA busy_timeout = 0");
@@ -378,7 +398,7 @@ class Keeper {
   /** How many rows wait to be sent, since when in milliseconds, and what keeps them, if anything does. */
   state(): { waiting: number; since: number | null; problem: string | null } {
     if (this.last) return { ...this.last, problem: this.problem };
-    const [waiting, since] = this.tables.length ? one(this.view, `SELECT count(*), min(_since) FROM (${this.tables.map((table) => `SELECT _since FROM ${notesOf(table)}`).join(" UNION ALL ")})`) as [bigint, bigint | null] : [0n, null];
+    const [waiting, since] = this.tables.length ? one(this.db, `SELECT count(*), min(_since) FROM (${this.tables.map((table) => `SELECT _since FROM ${notesOf(table)}`).join(" UNION ALL ")})`) as [bigint, bigint | null] : [0n, null];
     return { waiting: Number(waiting), since: since === null ? null : Number(since), problem: this.problem };
   }
 
@@ -393,7 +413,6 @@ class Keeper {
     clearTimeout(timer!);
     const { waiting, since } = this.state();
     this.last = { waiting, since };
-    this.view.close();
     this.db.close();
     return waiting;
   }
@@ -448,7 +467,7 @@ class Keeper {
     const missing = this.only?.find((name) => !this.tables.some(among([name])));
     if (missing) throw new Error(`There is no table ${missing} to keep`);
     if (metaOf(this.db)?.built !== builtFor(this.db, this.tables)) rebuild(this.db, this.tables);
-    this.marks = metaOf(this.db)!.marks;
+    ({ book: this.book, marks: this.marks } = metaOf(this.db)!);
     this.version = versionOf(this.db);
     this.sure = false;
   }
@@ -473,84 +492,80 @@ class Keeper {
     const counting = Date.now() >= this.countAt;
     if (this.sure && !counting && !this.waiting()) return false;
 
-    // A file that knows a mark has all that went out under it, whatever became of the file since: the mark is written
-    // first, and what goes out is the file at that very moment. Reading it holds nobody up, however long the sending takes.
+    // The mark is written in the same transaction that reads what goes out under it. So a file that knows a mark has all
+    // that went out with it, whatever became of the file since. And nobody reads while it is on its way: SQLite could not
+    // empty its log for as long, and every write of the service would get slower.
     const mark = randomUUID();
-    await this.turn(() => {
-      atomic(db, () => db.prepare("UPDATE _keep SET marks = ?").run(JSON.stringify([...this.marks, mark])));
-      db.exec("BEGIN");
-      one(db, "SELECT 1 FROM _keep");
-    });
-    const sent: { table: Table; notes: Value[] }[] = [];
-    let changes: Generator<Changes> | undefined;
-    let whole = false, wrong: string[] | undefined;
+    const cargo = await this.turn(() => atomic(db, () => {
+      db.prepare("UPDATE _keep SET marks = ?").run(JSON.stringify([...this.marks, mark]));
+      return versionOf(db) === this.version ? this.load(counting) : null;
+    }));
+    if (!cargo) return true;
+
+    let sending = false, wrong: string[] | undefined;
     try {
-      if (versionOf(db) !== this.version) return true;
-      whole = this.waiting() <= this.most;
       await this.sql.begin(async (query) => {
-        const known = await this.meet(query, mark);
+        const known = await this.meet(query, mark, cargo.everything);
         if (!this.sure) await this.shape(query);
-        if (known && metaOf(db)!.everything) await this.sweep(query);
-        changes = this.changes(this.most, sent);
+        if (known && cargo.names) await this.sweep(query, cargo.names);
+        sending = true;
         let parcel = new Parcel(schema);
-        for (const { table, rows, gone } of changes) {
+        for (const { table, rows, gone } of cargo.changes) {
           if (rows.length) parcel.put(table, rows);
           if (gone.length) parcel.remove(table, gone);
           if (parcel.size < BATCH_LENGTH) continue;
           await parcel.send(query);
           parcel = new Parcel(schema);
         }
-        const numbers = one(db, "SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_sequence'") ? all(db, "SELECT name, CAST(seq AS TEXT) FROM sqlite_sequence") : [];
-        const extra = { version: `${one(db, "PRAGMA user_version")![0]}`, numbers: Object.fromEntries(numbers) };
-        await parcel.send(query, `UPDATE ${q(schema)}._keep SET mark = ${parcel.value(mark)}, whole = ${parcel.value(`${whole}`)}::boolean, extra = ${parcel.value(JSON.stringify(extra))}, saved = now()`);
-        if (whole && counting) wrong = await this.count(query);
+        await parcel.send(query, `UPDATE ${q(schema)}._keep SET mark = ${parcel.value(mark)}, whole = ${parcel.value(`${cargo.whole}`)}::boolean, extra = ${parcel.value(cargo.extra)}, saved = now()`);
+        if (cargo.counts) wrong = await this.compare(query, cargo.counts);
         this.marks = [...this.marks, mark]; // from here on it may arrive without us hearing of it
       });
     } catch (error) {
-      if (sent.length) this.most = Math.max(BATCH, this.most >> 1); // it may have been too much at once
+      if (sending) this.most = Math.max(BATCH, this.most >> 1); // it may have been too much at once
       throw error;
-    } finally {
-      changes?.return(undefined);
-      if (!this.last) db.exec("COMMIT");
     }
 
     await this.turn(() => atomic(db, () => {
-      for (const { table, notes } of sent) {
-        const forget = db.prepare(`DELETE FROM ${notesOf(table)} WHERE rowid = ? AND _n = ?`);
-        for (let i = 0; i < notes.length; i += 2) forget.run(notes[i], notes[i + 1]);
+      for (const [table, notes] of cargo.notes) {
+        const forget = db.prepare(`DELETE FROM ${notesOf(table)} WHERE rowid = ? AND _n = ?`), later = db.prepare(`UPDATE ${notesOf(table)} SET _since = ? WHERE rowid = ?`);
+        for (let i = 0; i < notes.length; i += 2) if (!forget.run(notes[i], notes[i + 1]).changes) later.run(cargo.moment, notes[i]); // it changed again since
       }
       db.prepare("UPDATE _keep SET marks = ?, everything = 0").run(JSON.stringify([mark]));
     }));
     this.marks = [mark];
     this.sure = this.delivered = true;
-    this.most = Math.min(DELIVERY, this.most * 2);
+    this.most = cargo.whole ? Math.max(this.most, DELIVERY) : Math.min(this.most * 2, MOST);
     if (this.start !== null) {
-      this.start += sent.reduce((sum, { notes }) => sum + notes.length / 2, 0);
-      if (whole) { this.log(`both sides are the same now, ${this.start.toLocaleString("en-US")} rows were sent`); this.start = null; }
+      for (const notes of cargo.notes.values()) this.start += notes.length / 2;
+      if (cargo.whole) { this.log(`both sides are the same now, ${this.start.toLocaleString("en-US")} rows were sent`); this.start = null; }
     }
     if (wrong) await this.compared(wrong);
-    return !whole;
+    return !cargo.whole;
   }
 
-  /** The rows that have a note, in batches. Every note that was read is added to `sent`. */
-  private *changes(most: number, sent: { table: Table; notes: Value[] }[]): Generator<Changes> {
-    for (const table of this.tables) {
-      if (most <= 0) return;
-      const { key, columns } = table, own = key.map(q);
+  /** Reads what goes out. Part of a transaction. */
+  private load(counting: boolean): Cargo {
+    const { db, tables } = this;
+    const { everything } = metaOf(db)!;
+    const changes: Changes[] = [], notes: Cargo["notes"] = new Map();
+    let read = 0, size = 0;
+    for (const table of tables) {
+      if (read >= this.most || size >= LENGTH) break;
+      const { key, columns } = table, own = key.map(q), mine: Value[] = [];
+      notes.set(table, mine);
       // To a key that takes "A" for "a" both are the same row. A note means one of the two.
       const same = key.length ? own.map((column) => `t.${column} = k.${column} AND t.${column} = k.${column} COLLATE BINARY`).join(" AND ") : `t.${rowidOf(table)} = k._row`;
-      const statement = this.db.prepare(`SELECT k.rowid, k._n, t.${key.length ? own[0] : rowidOf(table)} IS NOT NULL, ${cellsSql("k", key.length ? own : ["_row"])}, ${cellsSql("t", columns.map(({ name }) => q(name)))}
-        FROM ${notesOf(table)} k LEFT JOIN ${q(table.name)} t ON ${same} LIMIT ${most}`);
+      const statement = db.prepare(`SELECT k.rowid, k._n, t.${key.length ? own[0] : rowidOf(table)} IS NOT NULL, ${cellsSql("k", key.length ? own : ["_row"])}, ${cellsSql("t", columns.map(({ name }) => q(name)))}
+        FROM ${notesOf(table)} k LEFT JOIN ${q(table.name)} t ON ${same} LIMIT ${this.most - read}`);
       const first = 4 + (key.length || 1); // where the cells of the row itself start
-      const notes: Value[] = [];
-      sent.push({ table, notes });
-      let rows: Record<string, string>[] = [], gone: string[] = [], length = 0;
+      let batch: Changes = { table, rows: [], gone: [] }, length = 0;
       for (const row of statement.iterate() as unknown as Iterable<Value[]>) {
-        notes.push(row[0], row[1]);
-        most--;
+        mine.push(row[0], row[1]);
+        read++;
         const name = key.length ? nameOf(cellsOf(row[3], row.slice(4, first))) : `${row[0]}`;
         length += name.length;
-        if (!row[2]) gone.push(name);
+        if (!row[2]) batch.gone.push(name);
         else {
           const out: Record<string, string> = { c0: name }, odd: Record<string, [string, string]> = {};
           cellsOf(row[first], row.slice(first + 1)).forEach((cell, i) => {
@@ -559,24 +574,41 @@ class Keeper {
             if (value.odd) { odd[columns[i].name] = value.odd; length += value.odd[1].length; }
           });
           if (Object.keys(odd).length) out[`c${columns.length + 1}`] = JSON.stringify(odd);
-          rows.push(out);
+          batch.rows.push(out);
         }
-        if (rows.length + gone.length >= BATCH || length >= BATCH_LENGTH) {
-          yield { table, rows, gone };
-          rows = []; gone = []; length = 0;
-        }
+        if (batch.rows.length + batch.gone.length < BATCH && length < BATCH_LENGTH) continue;
+        changes.push(batch);
+        batch = { table, rows: [], gone: [] };
+        size += length;
+        length = 0;
+        if (size >= LENGTH) break;
       }
-      if (rows.length || gone.length) yield { table, rows, gone };
+      if (batch.rows.length || batch.gone.length) changes.push(batch);
+      size += length;
     }
+    const whole = read === this.waiting();
+    const given = one(db, "SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_sequence'") ? all(db, "SELECT name, CAST(seq AS TEXT) FROM sqlite_sequence") : [];
+    return {
+      moment: Date.now(), changes, notes, whole, everything,
+      extra: JSON.stringify({ version: `${one(db, "PRAGMA user_version")![0]}`, numbers: Object.fromEntries(given) }),
+      counts: whole && counting ? tables.map(({ name }) => one(db, `SELECT count(*) FROM ${q(name)}`)![0] as bigint) : null,
+      // Only a book that was there before can have rows left over from then.
+      names: everything && this.marks.length ? new Map(tables.map((table) => [table, this.names(table)])) : null,
+    };
+  }
+
+  private names(table: Table): Set<string> {
+    const own = table.key.length ? table.key.map(q) : [rowidOf(table)], names = new Set<string>();
+    for (const row of this.db.prepare(`SELECT ${cellsSql("t", own)} FROM ${q(table.name)} t`).iterate() as unknown as Iterable<Value[]>) names.add(table.key.length ? nameOf(cellsOf(row[0], row.slice(1))) : `${row[1]}`);
+    return names;
   }
 
   /** Finds this book on the other side, or makes room for it. Whatever is there instead keeps all it has, under another name. */
-  private async meet(query: Query, mark: string): Promise<boolean> {
-    const { book, everything } = metaOf(this.db)!;
+  private async meet(query: Query, mark: string, everything: boolean): Promise<boolean> {
     const at = `${q(this.schema)}._keep`;
     // Whoever writes there next waits until this delivery is over.
     const there = this.sure || (await exists(query, this.schema, "_keep")) ? (await query(`SELECT book, mark, tables FROM ${at} FOR UPDATE`))[0] : undefined;
-    if (there?.book === book && this.marks.includes(there.mark!)) {
+    if (there?.book === this.book && this.marks.includes(there.mark!)) {
       this.marks = [there.mark!];
       return true;
     }
@@ -586,10 +618,10 @@ class Keeper {
     if (!(await query("SELECT 1 AS yes FROM pg_namespace WHERE nspname = $1::text", [this.schema])).length) await query(`CREATE SCHEMA ${q(this.schema)}`);
     const names = [...JSON.parse(there?.tables ?? "[]") as Table[], ...this.tables].map(({ name }) => name);
     const stamp = await this.aside(query, [...new Set([...names, "_keep"])]);
-    if (stamp) this.log(`${there?.book === book ? "another state of this book" : "another book"} was here. It is set aside: its tables end in ${stamp} now, and the book on this disk takes the place`);
+    if (stamp) this.log(`${there?.book === this.book ? "another state of this book" : "another book"} was here. It is set aside: its tables end in ${stamp} now, and the book on this disk takes the place`);
     await query(`CREATE TABLE ${at} (one boolean PRIMARY KEY DEFAULT true CHECK (one), book text NOT NULL, mark text NOT NULL, whole boolean NOT NULL, saved timestamptz NOT NULL DEFAULT now(), name text, extra text NOT NULL DEFAULT '{}', tables text NOT NULL DEFAULT '[]')`);
     await query(`ALTER TABLE ${at} ENABLE ROW LEVEL SECURITY`);
-    await query(`INSERT INTO ${at} (book, mark, whole) VALUES ($1::text, $2::text, false)`, [book, mark]);
+    await query(`INSERT INTO ${at} (book, mark, whole) VALUES ($1::text, $2::text, false)`, [this.book, mark]);
     this.marks = [];
     this.sure = false;
     return false;
@@ -630,13 +662,10 @@ class Keeper {
   }
 
   /** Takes away on the other side what is no longer here. Rows that went while nobody took notes are found like this. */
-  private async sweep(query: Query) {
-    for (const table of this.tables) {
-      const own = table.key.length ? table.key.map(q) : [rowidOf(table)];
-      const here = new Set<string>();
-      for (const row of this.db.prepare(`SELECT ${cellsSql("t", own)} FROM ${q(table.name)} t`).iterate() as unknown as Iterable<Value[]>) here.add(table.key.length ? nameOf(cellsOf(row[0], row.slice(1))) : `${row[1]}`);
+  private async sweep(query: Query, here: Map<Table, Set<string>>) {
+    for (const [table, names] of here) {
       for await (const rows of pages(query, this.schema, table, "")) {
-        const gone = rows.map(({ name }) => name!).filter((name) => !here.has(name)), parcel = new Parcel(this.schema);
+        const gone = rows.map(({ name }) => name!).filter((name) => !names.has(name)), parcel = new Parcel(this.schema);
         if (!gone.length) continue;
         parcel.remove(table, gone);
         await parcel.send(query);
@@ -644,10 +673,9 @@ class Keeper {
     }
   }
 
-  /** Tables that do not have the same number of rows on both sides. */
-  private async count(query: Query): Promise<string[]> {
-    if (!this.tables.length) return [];
-    const here = one(this.db, `SELECT ${this.tables.map(({ name }) => `(SELECT count(*) FROM ${q(name)})`)}`)!;
+  /** Tables that do not have as many rows on the other side. */
+  private async compare(query: Query, here: bigint[]): Promise<string[]> {
+    if (!here.length) return [];
     const [there] = await query(`SELECT ${this.tables.map(({ name }, i) => `(SELECT count(*) FROM ${q(this.schema)}.${q(name)})::text AS c${i}`)}`);
     return this.tables.flatMap(({ name }, i) => (`${here[i]}` === there[`c${i}`] ? [] : `${name} (${here[i]} here, ${there[`c${i}`]} there)`));
   }

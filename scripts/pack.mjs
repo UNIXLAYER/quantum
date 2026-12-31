@@ -14,7 +14,7 @@ const quantum = join(dirname(fileURLToPath(import.meta.url)), ".."), unix = join
 const [service, folder] = process.argv.slice(2);
 const stop = (why) => { console.error(why); process.exit(1); };
 
-const shared = [...["package.json", "package-lock.json", "kit/src", "kit/vendor", "keep"].map((path) => [join(quantum, path), `quantum/${path}`]), [resolve(process.env.CONTRACTS ?? join(quantum, "deployments/196.json")), "quantum/deployments/196.json"]];
+const shared = [...["package.json", "package-lock.json", "kit/src", "kit/vendor", "keep/keep.ts"].map((path) => [join(quantum, path), `quantum/${path}`]), [resolve(process.env.CONTRACTS ?? join(quantum, "deployments/196.json")), "quantum/deployments/196.json"]];
 const FILES = {
   courier: [...shared, [join(quantum, "courier/src"), "quantum/courier/src"]],
   perps: [

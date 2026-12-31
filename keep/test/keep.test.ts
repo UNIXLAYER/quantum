@@ -415,11 +415,17 @@ test("a book of many deliveries, broken off in the middle", async () => {
   let deliveries = 0;
   const kept = keep({ file, schema, every: 1, log: quiet, sql: over(pg, (step) => { if (deliveries) throw new Error("gone"); if (step === "committed") deliveries++; }) });
   await until(() => kept.state().problem);
-  assert.ok(kept.state().waiting > 20_000 && kept.state().waiting < 30_000);
+  assert.ok(kept.state().waiting > 30_000 && kept.state().waiting < 45_000);
   await kept.stop(0);
   // What the other side has is not the book yet, so nobody gets it for the book.
   await assert.rejects(restore({ file: fresh(), schema, sql: over(pg), log: quiet }), /never finished/);
   assert.equal(await keep({ file, schema, sql: over(pg), log: quiet }).stop(20_000), 0);
+  await same(file, schema);
+  // A few long rows are as much as many short ones.
+  db.exec("WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12) INSERT INTO loose SELECT printf('%.*c', 900000, 'x'), i FROM n");
+  deliveries = 0;
+  assert.equal(await keep({ file, schema, sql: over(pg, (step) => { if (step === "committed") deliveries++; }), log: quiet }).stop(20_000), 0);
+  assert.ok(deliveries > 1);
   await same(file, schema);
   db.close();
 });
@@ -476,6 +482,8 @@ test("the service never waits: Postgres hangs, the notes stay, and stop() gives 
   for (let i = 0; i < 300; i++) { const t = performance.now(); scribble(db, random); longest = Math.max(longest, performance.now() - t); if (i % 10 === 0) await sleep(1); }
   const { waiting, since } = kept.state();
   assert.ok(waiting > 20 && since! >= start - 1_000 && since! <= Date.now());
+  // Nobody reads while a delivery hangs, so SQLite can empty its log. Otherwise every write would try to, and take longer and longer.
+  assert.equal(one(db, "PRAGMA wal_checkpoint(TRUNCATE)")!.busy, 0);
   assert.ok(longest < 1_000, `a write took ${longest} ms`);
   const stopping = Date.now();
   assert.ok(await kept.stop(100) >= 20);
@@ -488,6 +496,20 @@ test("the service never waits: Postgres hangs, the notes stay, and stop() gives 
   db.exec("INSERT INTO loose VALUES ('last', 1)");
   assert.equal(await next.stop(), 0);
   await same(file, schema);
+  db.close();
+});
+
+test("a row that never rests is not taken for one that was never sent", async () => {
+  const file = fresh(), db = service(file), starts: number[] = [];
+  const kept = keep({ file, schema: "restless", every: 1, log: quiet, sql: over(pg, (step) => {
+    if (step === "connect") starts.push(Date.now());
+    if (step === "before") db.exec("UPDATE safe SET amount = amount");
+  }) });
+  await until(() => starts.length > 30);
+  const { waiting, since } = kept.state();
+  assert.equal(waiting, 1);
+  assert.ok(since! >= starts.at(-3)! && since! > starts[5], `waits since ${since}, and the deliveries started at ${starts}`);
+  await kept.stop();
   db.close();
 });
 
