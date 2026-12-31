@@ -9,7 +9,7 @@ import { copyLimits, deployQuantum, localCourier, startFork, vouch, type Copy } 
 import { NETWORK, type QuantumContracts } from "../src/config.ts";
 import { Courier } from "../src/courier.ts";
 import { serve } from "../src/server.ts";
-import { Store } from "../src/store.ts";
+import { Store, type OrderState } from "../src/store.ts";
 
 /**
  * What the courier's tests share: a copy of X Layer, the quantum contracts and the courier on it, owners with real
@@ -93,6 +93,17 @@ export function trade(coin: Address, buy: boolean, amountIn: bigint, minOut = 1n
 }
 export const held = (coin: Address, who: Address) => copy.readContract({ address: coin, abi, functionName: "balanceOf", args: [who] });
 export const priceOf = async (poolId: Hex) => coinPriceFrom(await copy.readContract({ address: contracts.conditions, abi: conditionsAbi, functionName: "sqrtPriceOf", args: [poolId] }), 18);
+
+/** Lets blocks pass and the courier look at its orders until one of them is where it should be. */
+export async function reaches(account: Address, note: string, state: OrderState) {
+  const now = () => store.ordersOf(account).find((order) => order.note === note)?.state;
+  for (let round = 0; round < 60 && now() !== state; round++) {
+    await copy.mine({ blocks: 1 });
+    await courier.tick();
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.equal(now(), state, note);
+}
 
 /** Starts it all before the tests of a file. */
 export const begin = (port: number) => {

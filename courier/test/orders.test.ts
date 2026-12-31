@@ -7,7 +7,7 @@ import { whenAfter, whenAtLeast, whenAtMost } from "../../kit/src/orders.ts";
 import { copyLimits, localCourier, vouch } from "../../scripts/fork.ts";
 import { Courier } from "../src/courier.ts";
 import { Store } from "../src/store.ts";
-import { api, begin, clock, contracts, copy, courier, deliver, epochOf, held, launch, order, owner, post, priceOf, signed, store, trade, type Owner } from "./setup.ts";
+import { api, begin, clock, contracts, copy, courier, deliver, epochOf, held, launch, order, owner, post, priceOf, reaches, signed, store, trade, type Owner } from "./setup.ts";
 
 /** Orders at the courier: they wait, they are private, and they die with the key that signed them. */
 begin(8557);
@@ -23,6 +23,11 @@ test("orders wait for their price, and nobody else can see them", async () => {
   const loss = await place([whenAtMost(contracts.conditions, poolId, price * 0.5, 18), ...trade(coin, false, amount / 2n)], "stop loss");
   const later = await place([whenAfter(contracts.conditions, Number(await clock()) + 3_600), ...trade(coin, true, parseEther("0.1"))], "in an hour");
   assert.deepEqual([profit.status, loss.status, later.status], [200, 200, 200]);
+  // Asked again because the answer got lost: the same order, not one more.
+  const again = { account: ana.account, keys: ana.keys, signed: await order(ana, [whenAfter(contracts.conditions, Number(await clock()) + 7_200), ...trade(coin, true, 1n)], { life: 7 * 86_400 }), note: "twice" };
+  const [first, second] = [await post("/v1/orders", again), await post("/v1/orders", again)];
+  assert.deepEqual([first.status, second.status, second.id], [200, 200, first.id]);
+  assert.equal(store.ordersOf(ana.account).filter(({ note }) => note === "twice").length, 1);
   assert.match(String((await place(trade(coin, true, 1n), "no condition")).error), /starts with the condition/);
   // One that anybody could deliver is not kept: whoever delivers an order can also make its price.
   const open = await signed(ana, [whenAtMost(contracts.conditions, poolId, price * 0.5, 18), ...trade(coin, false, amount)]);
@@ -37,31 +42,24 @@ test("orders wait for their price, and nobody else can see them", async () => {
   const states = async () => Object.fromEntries(((await (await list(session)).json()) as { orders: { note: string; state: string; signed?: string }[] }).orders.map(({ note, state, signed }) => { assert.equal(signed, undefined); return [note, state]; }));
 
   await courier.tick();
-  assert.deepEqual(await states(), { "take profit": "waiting", "stop loss": "waiting", "in an hour": "waiting" });
+  assert.deepEqual(await states(), { "take profit": "waiting", "stop loss": "waiting", "in an hour": "waiting", twice: "waiting" });
 
   // The coin gains more than a fifth: the profit is taken, the rest goes on waiting.
   assert.equal((await deliver(budi, trade(coin, true, parseEther("12")))).error, undefined);
   await copy.mine({ blocks: 1 });
   assert.ok((await priceOf(poolId)) > price * 1.2);
-  await courier.tick();
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  assert.deepEqual(await states(), { "take profit": "done", "stop loss": "waiting", "in an hour": "waiting" });
+  await reaches(ana.account, "take profit", "done");
+  assert.deepEqual(await states(), { "take profit": "done", "stop loss": "waiting", "in an hour": "waiting", twice: "waiting" });
   assert.equal(await held(coin, ana.account), amount - amount / 2n);
 
   // The owner takes one back on X Layer itself: no trust in the courier needed.
   const signedLoss = store.ordersOf(ana.account).find(({ note }) => note === "stop loss")!;
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "voidNonce", args: [DAILY, BigInt(signedLoss.nonce)] }) }])).error, undefined);
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  assert.equal((await states())["stop loss"], "cancelled");
+  await reaches(ana.account, "stop loss", "cancelled");
 
   await copy.increaseTime({ seconds: 3_601 });
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  assert.equal((await states())["in an hour"], "done");
+  await reaches(ana.account, "in an hour", "done");
+  assert.equal((await states()).twice, "waiting");
 });
 
 test("of two orders under one nonce only one goes through", async () => {
@@ -72,10 +70,9 @@ test("of two orders under one nonce only one goes through", async () => {
   assert.equal((await place([whenAtLeast(contracts.conditions, poolId, price * 1.2, 18), ...trade(coin, false, amount)], "profit")).status, 200);
   assert.equal((await place([whenAtMost(contracts.conditions, poolId, price * 0.5, 18), ...trade(coin, false, amount)], "stop")).status, 200);
   assert.equal((await deliver(budi, trade(coin, true, parseEther("12")))).error, undefined);
-  for (let round = 0; round < 3; round++) { await copy.mine({ blocks: 1 }); await courier.tick(); }
+  await reaches(ana.account, "profit", "done");
+  await reaches(ana.account, "stop", "cancelled");
   assert.equal(await held(coin, ana.account), 0n);
-  const kept = store.ordersOf(ana.account);
-  assert.deepEqual(Object.fromEntries(kept.map(({ note, state }) => [note, state])), { profit: "done", stop: "cancelled" });
 });
 
 test("the first thing an account ever does can be an order", async () => {
@@ -88,10 +85,7 @@ test("the first thing an account ever does can be an order", async () => {
   assert.ok(await copy.getCode({ address: budi.account }));
   assert.equal(await held(coin, budi.account), 0n);
   assert.equal((await deliver(ana, trade(coin, true, parseEther("12")))).error, undefined);
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
+  await reaches(budi.account, "breakout", "done");
   assert.ok((await held(coin, budi.account)) > 0n);
   const { activity } = await (await fetch(`${api}/v1/activity?account=${budi.account}`)).json() as { activity: { note: string; state: string }[] };
   assert.deepEqual(activity.map(({ note, state }) => [note, state]), [["breakout", "done"], ["Account created on X Layer", "done"]]);
@@ -105,9 +99,7 @@ test("orders die with the key that signed them", async () => {
   assert.equal(placed.status, 200);
   const next = dailyKey(dailySeed(ana.phrase, 1));
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "replaceDailyKey", args: [keyHash(next)] }) }], { key: ana.recovery })).error, undefined);
-  await copy.mine({ blocks: 1 });
-  await courier.tick();
-  assert.equal(store.ordersOf(ana.account)[0].state, "cancelled");
+  await reaches(ana.account, "dip", "cancelled");
 });
 
 test("takes orders only from accounts that can pay, and only so many", async () => {

@@ -40,11 +40,12 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS orders_open ON orders (state, account);
       CREATE TABLE IF NOT EXISTS deliveries (
-        hash TEXT PRIMARY KEY, account TEXT NOT NULL, caller TEXT NOT NULL, created INTEGER NOT NULL, fresh INTEGER NOT NULL, signed INTEGER NOT NULL,
+        hash TEXT PRIMARY KEY, request TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, created INTEGER NOT NULL, fresh INTEGER NOT NULL, signed INTEGER NOT NULL,
         spent TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL DEFAULT 'sent', note TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS deliveries_time ON deliveries (created);
       CREATE INDEX IF NOT EXISTS deliveries_account ON deliveries (account, created);
+      CREATE INDEX IF NOT EXISTS deliveries_request ON deliveries (request, created);
     `);
   }
 
@@ -81,10 +82,20 @@ export class Store {
       WHERE orders.account = ? ORDER BY orders.created DESC LIMIT ?`).all(account, most) as unknown as Order[];
   }
 
+  /** The order that says exactly this, if it is here already. */
+  orderWith(digest: Hex): string | null {
+    return (this.db.prepare("SELECT id FROM orders WHERE digest = ?").get(digest) as { id: string } | undefined)?.id ?? null;
+  }
+
+  /** What went out for a request since a moment, unless it failed. */
+  answered(request: string, since: number): Hex | null {
+    return (this.db.prepare("SELECT hash FROM deliveries WHERE request = ? AND created >= ? AND state <> 'failed' ORDER BY created DESC, rowid DESC").get(request, since) as { hash: Hex } | undefined)?.hash ?? null;
+  }
+
   /** `fresh` for one that created its account, `signed` for one that carried a signature of the owner. */
-  addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; signed: boolean; spent: bigint; note: string }) {
-    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, account, caller, created, fresh, signed, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(delivery.hash, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.signed ? 1 : 0, delivery.spent.toString(), delivery.note);
+  addDelivery(delivery: { hash: Hex; request: string; account: Address; caller: string; created: number; fresh: boolean; signed: boolean; spent: bigint; note: string }) {
+    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, request, account, caller, created, fresh, signed, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(delivery.hash, delivery.request, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.signed ? 1 : 0, delivery.spent.toString(), delivery.note);
   }
 
   /** What went out for one account, newest first. All of it is on X Layer anyway. */

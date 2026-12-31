@@ -7,7 +7,7 @@ import { copyLimits, localCourier, vouch } from "../../scripts/fork.ts";
 import { NETWORK } from "../src/config.ts";
 import { Courier } from "../src/courier.ts";
 import { Store } from "../src/store.ts";
-import { OKB, abi, begin, contracts, copy, courier, deliver, held, launch, owner, post, signed, trade } from "./setup.ts";
+import { OKB, abi, begin, contracts, copy, courier, deliver, held, launch, owner, post, signed, store, trade } from "./setup.ts";
 
 /** The courier: what it carries, what it refuses, and what it says then. */
 begin(8558);
@@ -46,8 +46,19 @@ test("refuses what an owner did not sign, and says why", async () => {
     assert.match(String(answer.error), reason, what);
   }
   assert.equal((await post("/v1/deliver", { account: ana.account, keys: ana.keys, signed: good })).status, 200);
+});
+
+test("gives the same answer to the same request, and sends it once", async () => {
+  const [ana, budi] = [await owner(), await owner("0")];
+  const once = { account: ana.account, keys: ana.keys, signed: await signed(ana, [{ target: budi.account, value: parseEther("1"), data: "0x" }]) };
+  const answers = await Promise.all([post("/v1/deliver", once), post("/v1/deliver", once)]);
   await copy.mine({ blocks: 1 });
-  assert.match(String((await post("/v1/deliver", { account: ana.account, signed: good })).error), /already carried out/);
+  answers.push(await post("/v1/deliver", once));
+  assert.deepEqual(answers.map(({ status, hash }) => [status, hash]), Array(3).fill([200, answers[0].hash]));
+  assert.equal(store.deliveriesOf(ana.account).length, 1);
+  assert.equal(await copy.getBalance({ address: budi.account }), parseEther("1"));
+  // Said in other words it is another request, and X Layer has had this one.
+  assert.match(String((await post("/v1/deliver", { ...once, signed: { approval: once.signed.approval, calls: once.signed.calls, more: 1 } })).error), /already carried out/);
 });
 
 test("only the recovery key hands on the fees of a coin", async () => {
