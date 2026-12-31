@@ -127,12 +127,16 @@ Measured on 31 December 2026 by simulation on the live state of X Layer, at the 
 
 | | Gas | OKB |
 | --- | --- | --- |
-| Deploying all contracts | 2,713,372 | 0.000054 |
-| Creating an account and making a payment | 306,997 | 0.0000061 |
-| Creating an account and launching a coin | 1,312,426 | 0.000026 |
-| Claiming creator fees | 340,249 | 0.0000068 |
-| Handing on fee rights with the recovery key | 345,380 | 0.0000069 |
-| The recovery key's check as a contract, without the network's | 1,111,511 | 0.000022 |
+| Deploying the account contracts | 2,765,556 | 0.0000553 |
+| Opening a season, with the desk's account | 2,888,991 | 0.0000578 |
+| Creating an account and making a payment | 307,177 | 0.0000061 |
+| Creating an account and launching a coin | 1,312,390 | 0.0000262 |
+| Creating an account and joining the season | 901,199 | 0.0000180 |
+| Settling one position | 512,770 | 0.0000103 |
+| Settling thirteen positions at once, 27 signatures | 3,795,790 | 0.0000759 |
+| Claiming creator fees | 340,513 | 0.0000068 |
+| Handing on fee rights with the recovery key | 345,440 | 0.0000069 |
+| The recovery key's check as a contract, without the network's | 1,056,469 | 0.0000211 |
 
 UNIX pays the courier's gas. A trade costs it less than a tenth of a cent, and trades from quantum accounts pay the same trading tax as all others, of which UNIX keeps its usual share. The courier has a budget per caller and per day, so nobody can empty it.
 
