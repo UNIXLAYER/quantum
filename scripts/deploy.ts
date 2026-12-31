@@ -137,8 +137,8 @@ hold("The conditions read the right pool manager", isAddressEqual(manager, NETWO
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, `${JSON.stringify({
   chainId: NETWORK.chainId, network: "X Layer mainnet", factory: made.factory, implementation: inside.implementation, verifier: inside.verifier, conditions: made.conditions,
-  block: Number(BigInt(sentFactory.blockNumber)), transactions: { factory: sentFactory.transactionHash, conditions: sentConditions.transactionHash }, compiler, commit, courier: "",
+  block: Number(BigInt(sentFactory.blockNumber)), transactions: { factory: sentFactory.transactionHash, conditions: sentConditions.transactionHash }, compiler, commit, courier: "", courierWallet: "",
 }, null, 2)}\n`);
 say(`\nPaid ${formatEther(spentOn([sentFactory, sentConditions]))} OKB. Written to ${out}`);
-say(points.wrong ? `${points.missed}: do not use these contracts` : "Next: the courier's address goes into that file, and the sources to the explorer");
+say(points.wrong ? `${points.missed}: do not use these contracts` : "Next: the address of the courier and of its wallet go into that file, and the sources to the explorer");
 process.exit(points.wrong ? 1 : 0);
