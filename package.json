@@ -13,6 +13,7 @@
     "deploy": "node --no-warnings scripts/deploy.ts",
     "season": "node --no-warnings scripts/season.ts",
     "verify": "node --no-warnings scripts/verify.ts",
+    "ranking": "node --no-warnings scripts/ranking.ts",
     "sources": "node --no-warnings scripts/sources.ts",
     "test": "node --test --test-force-exit --test-concurrency=3 kit/test/keys.test.ts kit/test/contracts.test.ts courier/test/*.test.ts keep/test/keep.test.ts",
     "test:network": "node --test --test-force-exit kit/test/network.test.ts kit/test/perps.test.ts",

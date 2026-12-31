@@ -1,10 +1,33 @@
 # UNIX quantum accounts and Quantum Perps
 
+![A signature of 3,309 bytes, a public key of 1,952 bytes and the 32 bytes that were signed go into X Layer's ML-DSA-65 check, and the answer is valid](docs/check.jpg)
+
 A quantum account is an X Layer account that only post-quantum keys can open. X Layer checks every signature itself, with the two checks it has had since 23 December 2026. On [unixlayer.fun](https://unixlayer.fun), a launchpad on X Layer, one such account does everything: launch a coin, buy, sell, place orders that wait, claim fees, receive dividends, also for the coins that were there before.
 
 **Quantum Perps** is a paper trading tournament that only post-quantum accounts can join. Orders are signed with ML-DSA-65 and filled at once, and every finished position is worked out by a contract, after X Layer has checked the signatures of its trader.
 
+The plates above are the real bytes of [the transaction](https://www.oklink.com/x-layer/tx/0x18b2a26a0ec31e0d6e8eee380251496e0de5536509822819a5058189c07746bf) in which an account was created and joined the tournament. One hole is one byte.
+
 Why now: an ordinary address shows its public key to everybody with its first transaction. No quantum computer that could work out the private key from it exists today, but what is shown cannot be taken back.
+
+## Check it in a minute
+
+With Node 22.18 or later:
+
+```bash
+git clone https://github.com/UNIXLAYER/quantum && cd quantum && npm ci
+
+# an account is created and joins the tournament with one ML-DSA-65 signature
+npm run verify -- 0x18b2a26a0ec31e0d6e8eee380251496e0de5536509822819a5058189c07746bf
+
+# a finished position: the trader's signatures under order and close, and the payout worked out once more
+npm run verify -- 0x8ad7be3d0bfec0aab3462b59aeb8819dc1582d9e1652ae3f925bb714665ca3a0
+
+# the leaderboard, read from the contract
+npm run ranking
+```
+
+None of this asks a server of ours. The commands read X Layer from a public endpoint and ask both X Layer's SDK and X Layer itself about every signature, once as it is and once with one bit changed.
 
 ## What is different about it
 
@@ -13,9 +36,23 @@ Why now: an ordinary address shows its public key to everybody with its first tr
 - **Two keys that rest on different mathematics.** The daily key is ML-DSA-65 (lattices), the recovery key is SLH-DSA-SHA2-128s (hash functions alone). If one of the two should ever fall, the other still stands.
 - **Orders that wait, signed post-quantum.** Limit, stop, take profit and stop as a pair, and buys on a schedule. They are signed once and carried out later, exactly as signed or not at all.
 - **Nicer to use than an ordinary wallet.** Unlock once with a passkey or a password, then trade without popups and without paying gas.
-- **It shows where everybody else stands.** The exposure page says for any address since when its public key has been public. Addresses that were upgraded in place through OKX are recognised from the network's own contract and count as post-quantum too, on coin pages as well.
+- **It shows where everybody else stands.** The exposure page says for any address since when its public key has been public. Wallets that were upgraded in place and the accounts made by X Layer's own factory are recognised from the network's contracts and count as post-quantum too, on coin pages as well. The page also shows the PQSBT token that some of them hold.
 
 ## How it works
+
+```mermaid
+sequenceDiagram
+    participant B as Browser with the daily key
+    participant C as Courier, pays the gas
+    participant A as Quantum account
+    participant X as X Layer's ML-DSA-65 check
+    B->>C: a batch of calls, signed with 3,309 bytes
+    C->>A: carries it to X Layer
+    A->>X: public key, digest, signature
+    X-->>A: valid
+    A->>A: crosses off the nonce, carries out the calls
+    Note over B,X: With one bit changed on the way, X Layer refuses and nothing moves
+```
 
 **The keys.** 24 words (256 bits) give both keys. The daily key follows the derivation that OKX Wallet uses for its own ML-DSA-65 keys, `m/44'/60'/35699'/0'/index'`, so the same words give the same key there. The device keeps only the seed of the daily key, encrypted with AES-256-GCM under a passkey (PRF) or a password (PBKDF2, 1,000,000 rounds). The recovery key exists on paper and is worked out for the seconds in which it signs.
 
@@ -57,7 +94,22 @@ Paper dollars, real prices, and results that nobody has to take on trust. Market
 2. checks the worst entry price the trader agreed to, that a market order was filled and a close carried out within a minute of its signature, and that the key was in charge at that moment
 3. works out the payout from the prices with its own arithmetic, and keeps balance and net PnL
 
-The leaderboard is therefore not a table on our server. `entrantsFrom` gives it to anybody, and the site links every finished position to a page that reads it back from X Layer.
+```mermaid
+sequenceDiagram
+    participant T as Trader with the trading key
+    participant D as Desk, a quantum account
+    participant P as QuantumPerps on X Layer
+    participant X as X Layer's ML-DSA-65 check
+    T->>D: an order, signed
+    D-->>T: filled at the live price, about half a second later
+    T->>D: a close, signed as well
+    D->>P: order, close and prices, under the desk's own signature
+    P->>X: both signatures of the trader
+    X-->>P: valid
+    P->>P: works out the payout, keeps balance and net PnL
+```
+
+The leaderboard is therefore not a table on our server. `entrantsFrom` gives it to anybody, `npm run ranking` prints it, and the site links every finished position to a page that reads it back from X Layer.
 
 **The desk is a quantum account too.** Its post-quantum signature is under every price. It cannot trade for anybody, change an order, or write a result that its prices do not give. One transaction can settle thirteen positions and have 27 ML-DSA-65 signatures checked.
 
@@ -70,6 +122,8 @@ The leaderboard is therefore not a table on our server. `entrantsFrom` gives it 
 | ML-DSA-65 check | `0x786c617965720000000000000000000000000100` | every action signed with the daily key, every order and every close in Quantum Perps |
 | SLH-DSA-SHA2-128s check | `0x786c617965720000000000000000000000000101` | every action signed with the recovery key |
 | EoaPolicy | `0x97cfa1f04861fec1d3093caae908261fbe4e61ae` | recognising addresses that gave up their old key, on the site and at the door of Quantum Perps |
+| X Layer's own account factory and its register | `0x44bcf038bd03138df5bf3c04a668eb750493753e`, `0x21061783e45483fdbffe3a59793a19605a38897d` | recognising the network's post-quantum accounts and showing the hash of the key that opens them |
+| PQSBT, two tokens of that name | `0xb6cfcef7bfa347e9976d2a22eec6b8e48002db04`, `0xca8dc945efa666a52159daa9e2c3145f8979806f` | shown on the exposure page for the addresses that hold one |
 | Network switches | `0x786C617965720000000000000000000000000000` | the scripts here read whether both checks are switched on |
 | X Layer's SDK `xlayer-pqc` 0.1.0 | [okx/xlayer-sdk](https://github.com/okx/xlayer-sdk/tree/main/pqc) | keys, signatures and local checks, in the browser, the courier and the scripts |
 
@@ -107,7 +161,7 @@ npm run verify -- --account 0x<account>
 
 For a transaction of the desk it also takes every position in it apart: both signatures of its trader, and the payout worked out once more.
 
-It ends with exit code 1 if anything does not hold. `npm run deploy` and `npm run season -- --end <time>` rehearse the deployments on the state X Layer has at that moment and send nothing.
+It ends with exit code 1 if anything does not hold. `npm run ranking` reads the season from the contract: every account, its finished positions, net PnL and balance, with all six decimals. `npm run deploy` and `npm run season -- --end <time>` rehearse the deployments on the state X Layer has at that moment and send nothing.
 
 On the site:
 
@@ -183,7 +237,7 @@ There before: the launchpad itself, with its contracts, its site and its market 
 | `keep/` | copies what the services write to disk into Postgres, and brings it back when a disk is empty |
 | `courier/` | the service that delivers and keeps orders. Its settings are listed at the top of `courier/src/main.ts` |
 | `edge/` | the public door of the services: limits per visitor, and nothing gets past it unseen |
-| `scripts/` | the local run, the deployment, opening a season, the verification, packing a service for its server |
+| `scripts/` | the local run, the deployment, opening a season, the verification, the ranking, packing a service for its server |
 
 ## Licence
 
