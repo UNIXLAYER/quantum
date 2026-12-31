@@ -7,7 +7,7 @@ import { accountAbi, accountAddress, delivery, executeDigest, factoryAbi, fromWi
 import { conditionsAbi } from "../../kit/src/orders.ts";
 import { DAILY, isSigned, networkCheck } from "../../kit/src/keys.ts";
 import { COIN_CALLS, LIMITS, NETWORK, type Limits, type QuantumContracts } from "./config.ts";
-import type { Order, Store } from "./store.ts";
+import type { Delivery, Order, Store } from "./store.ts";
 
 /**
  * Carries signed calls to X Layer and pays the gas. It holds one ordinary
@@ -19,6 +19,8 @@ import type { Order, Store } from "./store.ts";
 export class Refusal extends Error {}
 
 const ZERO: Hex = `0x${"00".repeat(32)}`;
+/** What the page calls an action, so it can show it again later. */
+const MOST_NOTE = 600;
 const now = () => Math.floor(Date.now() / 1000);
 const same = (a: Address, b: Address) => isAddressEqual(a, b);
 const selector = (data: Hex) => data.slice(0, 10).toLowerCase() as Hex;
@@ -99,14 +101,15 @@ export class Courier {
   // ---------------------------------------------------------------- carrying out
 
   /** Carries out signed calls now. Answers with the transaction once X Layer has taken it. */
-  async deliver(input: { account: Address; keys?: FirstKeys; signed: unknown; caller: string }): Promise<Hex> {
+  async deliver(input: { account: Address; keys?: FirstKeys; signed: unknown; note: string; caller: string }): Promise<Hex> {
     const signed = read(() => fromWire(input.signed));
     const keys = await this.check(input.account, signed, input.keys);
+    if (input.note.length > MOST_NOTE) throw new Refusal("The note is too long");
     this.meter(input.account, input.caller, !keys.exists);
-    return this.carry(input.account, signed, keys, input.caller);
+    return this.carry(input.account, signed, keys, input.caller, input.note);
   }
 
-  private async carry(account: Address, { calls, approval }: Signed, keys: Keys, caller: string): Promise<Hex> {
+  private async carry(account: Address, { calls, approval }: Signed, keys: Keys, caller: string, note: string): Promise<Hex> {
     const transaction = delivery(calls, approval, account, keys.exists ? undefined : { factory: this.setup.contracts.factory, keys: { dailyKeyHash: keys.dailyKeyHash, recoveryKeyHash: keys.recoveryKeyHash } });
     // The estimate is the dry run: what would fail is refused here and costs nobody anything.
     const needed = await this.client.estimateGas({ account: this.address, ...transaction }).catch((error) => { throw new Refusal(explain(error)); });
@@ -114,7 +117,7 @@ export class Courier {
     const gas = needed + needed / 4n + 400_000n;
     if (gas > this.limits.gas) throw new Refusal("This takes more gas than the courier pays for. Send it with a wallet of your own");
     const hash = await this.send({ ...transaction, gas });
-    this.setup.store.addDelivery({ hash, account, caller, created: now(), fresh: !keys.exists, spent: needed * (await this.client.getGasPrice().catch(() => 20_000_000n)) });
+    this.setup.store.addDelivery({ hash, account, caller, created: now(), fresh: !keys.exists, spent: needed * (await this.client.getGasPrice().catch(() => 20_000_000n)), note });
     this.client.waitForTransactionReceipt({ hash, timeout: 120_000 }).then(
       (receipt) => this.setup.store.setDelivery(hash, receipt.status === "success" ? "done" : "failed", receipt.gasUsed * receipt.effectiveGasPrice),
       (error) => this.log(`no receipt for ${hash}: ${short(error)}`),
@@ -151,11 +154,11 @@ export class Courier {
     await this.check(input.account, signed, input.keys);
     if (!condition(signed.calls[0], this.setup.contracts.conditions)) throw new Refusal("An order starts with the condition it waits for");
     if (signed.approval.deadline > BigInt(now() + this.limits.orderLife)) throw new Refusal("An order can wait for 30 days at most");
-    if (input.note.length > 600) throw new Refusal("The note is too long");
+    if (input.note.length > MOST_NOTE) throw new Refusal("The note is too long");
     if (this.setup.store.ordersOf(input.account, 200).filter((order) => order.state === "waiting").length >= this.limits.orders) throw new Refusal(`An account can have ${this.limits.orders} orders waiting`);
     const id = randomBytes(12).toString("hex");
     try {
-      this.setup.store.addOrder({ id, account: input.account, note: input.note, signed: JSON.stringify(toWire(signed)), nonce: signed.approval.nonce.toString(), deadline: Number(signed.approval.deadline), created: now() });
+      this.setup.store.addOrder({ id, account: input.account, note: input.note, signed: JSON.stringify(toWire(signed)), keys: input.keys ? JSON.stringify(input.keys) : null, nonce: signed.approval.nonce.toString(), deadline: Number(signed.approval.deadline), created: now() });
     } catch { throw new Refusal("This order is already waiting"); }
     this.log(`${input.account} placed an order`);
     return id;
@@ -173,11 +176,13 @@ export class Courier {
     return token;
   }
 
-  orders(token: string): Omit<Order, "signed">[] {
+  orders(token: string): Omit<Order, "signed" | "keys">[] {
     const session = this.sessions.get(token);
     if (!session || session.until < now()) throw new Refusal("Sign in again to see your orders");
-    return this.setup.store.ordersOf(session.account).map(({ signed: _private, ...order }) => order);
+    return this.setup.store.ordersOf(session.account).map(({ signed: _signed, keys: _keys, ...order }) => order);
   }
+
+  activity(account: Address): Delivery[] { return this.setup.store.deliveriesOf(account); }
 
   /** One round over everything that waits. */
   async tick(): Promise<void> {
@@ -199,8 +204,8 @@ export class Courier {
     for (const { order, signed, met } of waiting) {
       if (!(await met)) continue;
       try {
-        const keys = await this.check(order.account, signed);
-        this.setup.store.setOrder(order.id, "sent", { hash: await this.carry(order.account, signed, keys, "order") });
+        const keys = await this.check(order.account, signed, order.keys ? JSON.parse(order.keys) : undefined);
+        this.setup.store.setOrder(order.id, "sent", { hash: await this.carry(order.account, signed, keys, "order", order.note) });
       } catch (error) {
         // A price that is met for a moment, or a wallet that is short of coins right now: it goes on waiting.
         if (!(error instanceof Refusal)) this.log(`order ${order.id}: ${short(error)}`);

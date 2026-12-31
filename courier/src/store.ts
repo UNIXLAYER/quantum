@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Address, Hex } from "viem";
+import type { FirstKeys } from "../../kit/src/account.ts";
 
 export type OrderState = "waiting" | "sent" | "done" | "failed" | "expired" | "cancelled";
 export type Order = {
@@ -9,6 +10,8 @@ export type Order = {
   note: string;
   /** Signed calls as JSON. Private until they are carried out: they give away at what price somebody buys or sells. */
   signed: string;
+  /** The account's first keys as JSON, for one that does not exist yet: its first order also creates it. */
+  keys: string | null;
   nonce: string;
   deadline: number;
   created: number;
@@ -17,6 +20,7 @@ export type Order = {
   /** The last reason it could not go through once its condition was met. */
   why: string | null;
 };
+export type Delivery = { hash: Hex; created: number; state: "sent" | "done" | "failed"; note: string };
 
 /** One SQLite file: waiting orders, and what the courier sent. */
 export class Store {
@@ -27,24 +31,25 @@ export class Store {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS orders (
-        id TEXT PRIMARY KEY, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, nonce TEXT NOT NULL,
+        id TEXT PRIMARY KEY, account TEXT NOT NULL, note TEXT NOT NULL, signed TEXT NOT NULL, keys TEXT, nonce TEXT NOT NULL,
         deadline INTEGER NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', hash TEXT, why TEXT,
         UNIQUE (account, nonce)
       );
       CREATE INDEX IF NOT EXISTS orders_open ON orders (state, account);
       CREATE TABLE IF NOT EXISTS deliveries (
         hash TEXT PRIMARY KEY, account TEXT NOT NULL, caller TEXT NOT NULL, created INTEGER NOT NULL, fresh INTEGER NOT NULL,
-        spent TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL DEFAULT 'sent'
+        spent TEXT NOT NULL DEFAULT '0', state TEXT NOT NULL DEFAULT 'sent', note TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX IF NOT EXISTS deliveries_time ON deliveries (created);
+      CREATE INDEX IF NOT EXISTS deliveries_account ON deliveries (account, created);
     `);
   }
 
   close() { this.db.close(); }
 
   addOrder(order: Omit<Order, "state" | "hash" | "why">) {
-    this.db.prepare("INSERT INTO orders (id, account, note, signed, nonce, deadline, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(order.id, order.account, order.note, order.signed, order.nonce, order.deadline, order.created);
+    this.db.prepare("INSERT INTO orders (id, account, note, signed, keys, nonce, deadline, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(order.id, order.account, order.note, order.signed, order.keys, order.nonce, order.deadline, order.created);
   }
 
   setOrder(id: string, state: OrderState, more: { hash?: Hex; why?: string } = {}) {
@@ -59,9 +64,14 @@ export class Store {
     return this.db.prepare("SELECT * FROM orders WHERE account = ? ORDER BY created DESC LIMIT ?").all(account, most) as unknown as Order[];
   }
 
-  addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; spent: bigint }) {
-    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, account, caller, created, fresh, spent) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(delivery.hash, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.spent.toString());
+  addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; spent: bigint; note: string }) {
+    this.db.prepare("INSERT OR IGNORE INTO deliveries (hash, account, caller, created, fresh, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(delivery.hash, delivery.account, delivery.caller, delivery.created, delivery.fresh ? 1 : 0, delivery.spent.toString(), delivery.note);
+  }
+
+  /** What went out for one account, newest first. All of it is on X Layer anyway. */
+  deliveriesOf(account: Address, most = 40): Delivery[] {
+    return this.db.prepare("SELECT hash, created, state, note FROM deliveries WHERE account = ? ORDER BY created DESC, rowid DESC LIMIT ?").all(account, most) as unknown as Delivery[];
   }
 
   setDelivery(hash: Hex, state: "done" | "failed", spent: bigint) {

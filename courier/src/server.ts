@@ -5,7 +5,8 @@ import { callerId, Refusal, type Courier } from "./courier.ts";
 
 /**
  *   GET  /v1/status        contracts, courier wallet, accounts, deliveries
- *   POST /v1/deliver       { account, keys?, signed }         carry out signed calls now
+ *   GET  /v1/activity      ?account=0x                        what the courier carried for an account
+ *   POST /v1/deliver       { account, keys?, signed, note? }  carry out signed calls now
  *   POST /v1/orders        { account, keys?, signed, note }   keep signed calls until their condition holds
  *   POST /v1/session       { account, keys?, until, kind, publicKey, signature }
  *   GET  /v1/orders        Authorization: Bearer <session>    an account's own orders
@@ -55,8 +56,9 @@ export function serve(courier: Courier, { origins, behindProxy = false, extra }:
     const answer = (status: number, value: unknown) => { response.writeHead(status, headers); response.end(status === 204 ? undefined : JSON.stringify(value)); };
     try {
       if (request.method === "OPTIONS") return answer(204, null);
-      const path = new URL(request.url ?? "/", "http://courier").pathname;
+      const { pathname: path, searchParams } = new URL(request.url ?? "/", "http://courier");
       if (request.method === "GET" && path === "/v1/status") return answer(200, await courier.status());
+      if (request.method === "GET" && path === "/v1/activity") return answer(200, { activity: courier.activity(address(searchParams.get("account"))) });
       if (request.method === "GET" && path === "/v1/orders") return answer(200, { orders: courier.orders((request.headers.authorization ?? "").replace(/^Bearer /, "")) });
       if (request.method !== "POST") return answer(404, { error: "Nothing here" });
 
@@ -66,7 +68,7 @@ export function serve(courier: Courier, { origins, behindProxy = false, extra }:
       const forwarded = behindProxy ? String(request.headers["cf-connecting-ip"] ?? request.headers["x-forwarded-for"] ?? "").split(",")[0].trim() : "";
       const caller = callerId(forwarded || request.socket.remoteAddress || "");
       const account = address(input.account), keys = firstKeys(input.keys);
-      if (path === "/v1/deliver") return answer(200, { hash: await courier.deliver({ account, keys, signed: input.signed, caller }) });
+      if (path === "/v1/deliver") return answer(200, { hash: await courier.deliver({ account, keys, signed: input.signed, note: String(input.note ?? ""), caller }) });
       if (path === "/v1/orders") return answer(200, { id: await courier.placeOrder({ account, keys, signed: input.signed, note: String(input.note ?? "") }) });
       if (path === "/v1/session") return answer(200, { session: await courier.openSession({ account, keys, until: Number(input.until), kind: input.kind === 1 ? 1 : 0, publicKey: bytes(input.publicKey), signature: bytes(input.signature) }) });
       return answer(404, { error: "Nothing here" });

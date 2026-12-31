@@ -192,6 +192,24 @@ test("orders wait for their price, and nobody else can see them", async () => {
   assert.equal((await states())["in an hour"], "done");
 });
 
+test("the first thing an account ever does can be an order", async () => {
+  const [ana, budi] = [await owner(), await owner()];
+  const { coin, poolId } = await launch(ana);
+  const price = await priceOf(poolId);
+  const order = await post("/v1/orders", { account: budi.account, keys: budi.keys, signed: await signed(budi, [whenAtLeast(contracts.conditions, poolId, price * 1.2, 18), ...trade(coin, true, parseEther("1"))]), note: "breakout" });
+  assert.equal(order.status, 200);
+  await courier.tick();
+  assert.equal(await copy.getCode({ address: budi.account }), undefined);
+  assert.equal((await deliver(ana, trade(coin, true, parseEther("12")))).error, undefined);
+  await copy.mine({ blocks: 1 });
+  await courier.tick();
+  await copy.mine({ blocks: 1 });
+  await courier.tick();
+  assert.ok((await held(coin, budi.account)) > 0n);
+  const { activity } = await (await fetch(`${api}/v1/activity?account=${budi.account}`)).json() as { activity: { note: string; state: string }[] };
+  assert.deepEqual(activity.map(({ note, state }) => [note, state]), [["breakout", "done"]]);
+});
+
 test("orders die with the key that signed them", async () => {
   const ana = await owner();
   const { coin, poolId } = await launch(ana);
@@ -208,12 +226,12 @@ test("keeps to its limits", async () => {
   const ana = await owner();
   const tight = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { perAccount: 2, gas: 900_000n } });
   const pay: Call[] = [{ target: localCourier.address, value: 1n, data: "0x" }];
-  const once = async () => tight.deliver({ account: ana.account, keys: ana.keys, signed: await signed(ana, pay), caller: "somebody" });
+  const once = async () => tight.deliver({ account: ana.account, keys: ana.keys, signed: await signed(ana, pay), note: "", caller: "somebody" });
   await copy.waitForTransactionReceipt({ hash: await once() });
   await copy.waitForTransactionReceipt({ hash: await once() });
   await assert.rejects(once, /Too many at once/);
   const budi = await owner();
   const heavy: Call[] = [{ target: NETWORK.pairFactory, value: 0n, data: encodeFunctionData({ abi, functionName: "launch", args: [{ name: "Horse", symbol: "HORSE", metaURI: "x".repeat(2_000), quote: OKB, feeRecipient: budi.account, buyTaxBps: 200, sellTaxBps: 200, holderShareBps: 0, burnShareBps: 0, path: "0x", minQuote: 0n }] }) }];
   const signedHeavy = await signed(budi, heavy);
-  await assert.rejects(tight.deliver({ account: budi.account, keys: budi.keys, signed: signedHeavy, caller: "else" }), /more gas than the courier pays for/);
+  await assert.rejects(tight.deliver({ account: budi.account, keys: budi.keys, signed: signedHeavy, note: "", caller: "else" }), /more gas than the courier pays for/);
 });
