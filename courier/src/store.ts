@@ -21,6 +21,8 @@ export type Order = {
   hash: Hex | null;
   /** The last reason it could not go through once its condition was met. */
   why: string | null;
+  /** When it was carried out, in unix seconds. */
+  carried?: number | null;
 };
 export type Delivery = { hash: Hex; created: number; state: "sent" | "done" | "failed"; note: string };
 
@@ -76,7 +78,8 @@ export class Store {
   }
 
   ordersOf(account: Address, most = 50): Order[] {
-    return this.db.prepare("SELECT * FROM orders WHERE account = ? ORDER BY created DESC LIMIT ?").all(account, most) as unknown as Order[];
+    return this.db.prepare(`SELECT orders.*, deliveries.created AS carried FROM orders LEFT JOIN deliveries ON deliveries.hash = orders.hash
+      WHERE orders.account = ? ORDER BY orders.created DESC LIMIT ?`).all(account, most) as unknown as Order[];
   }
 
   addDelivery(delivery: { hash: Hex; account: Address; caller: string; created: number; fresh: boolean; spent: bigint; note: string }) {
