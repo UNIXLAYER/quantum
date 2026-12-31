@@ -23,8 +23,8 @@ import { copyLimits, deployQuantum, localCourier, openSeason, startFork, vouch }
 const { values: { apart } } = parseArgs({ options: { apart: { type: "boolean" } } });
 const PORTS = apart ? { copy: 8596, courier: 3073, site: 3074, feed: 3075, perps: 3076 } : { copy: 8595, courier: 3071, site: 3070, feed: 3069, perps: 3072 };
 const SITE = apart ? "../../web-quantum" : "../../web", PAPER = "../../perps/data";
-/** The last second of the tournament: 6 January 2027 in UTC. */
-const SEASON_END = Date.parse("2027-01-06T23:59:59Z") / 1000;
+/** The last second of the tournament: 6 January 2027 in UTC+7, like the season on X Layer. */
+const SEASON_END = Date.parse("2027-01-06T23:59:59+07:00") / 1000;
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const say = (text: string) => console.log(`${new Date().toTimeString().slice(0, 8)}  ${text}`);
 

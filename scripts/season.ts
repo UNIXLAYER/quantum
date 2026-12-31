@@ -2,9 +2,9 @@
 // and the contract that works out every position. A season has a start and an end
 // that nobody can move. The next one is a new contract.
 //
-//   npm run season -- --end 2027-01-06T23:59:59Z
+//   npm run season -- --end 2027-01-06T23:59:59+07:00
 //       a rehearsal on the state X Layer has right now, nothing is sent
-//   npm run season -- --end 2027-01-06T23:59:59Z --desk <folder> --broadcast --account <foundry keystore> --password-file <path>
+//   npm run season -- --end 2027-01-06T23:59:59+07:00 --desk <folder> --broadcast --account <foundry keystore> --password-file <path>
 //
 //   --start <time>        when it begins, right away by default
 //   --desk <folder>       where the desk's keys are. A folder without them gets new ones: words.txt with its 24 words, to
@@ -30,8 +30,8 @@ const { values: options } = parseArgs({
     rpc: { type: "string", default: "https://rpc.xlayer.tech" }, "simulate-rpc": { type: "string", default: "https://xlayer.drpc.org" }, from: { type: "string", default: "0x64900b69E56583C12900F3458525a3fdB6f274D7" },
   },
 });
-const seconds = (text: string) => { const time = Date.parse(text); if (Number.isNaN(time) || !/(Z|[+-]\d\d:\d\d)$/.test(text)) stop(`${text} is not a time with its zone, like 2027-01-06T23:59:59Z`); return BigInt(Math.floor(time / 1000)); };
-if (!options.end) stop("Say when the season ends: --end 2027-01-06T23:59:59Z");
+const seconds = (text: string) => { const time = Date.parse(text); if (Number.isNaN(time) || !/(Z|[+-]\d\d:\d\d)$/.test(text)) stop(`${text} is not a time with its zone, like 2027-01-06T23:59:59+07:00`); return BigInt(Math.floor(time / 1000)); };
+if (!options.end) stop("Say when the season ends: --end 2027-01-06T23:59:59+07:00");
 const end = seconds(options.end!), from = getAddress(options.from);
 const file = options.contracts ? resolve(options.contracts) : here("../deployments/196.json");
 const chain = at(options.rpc), rehearsal = at(options["simulate-rpc"]);
