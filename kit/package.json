@@ -1,0 +1,22 @@
+{
+  "name": "unix-quantum-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Keys, signatures and transactions of a UNIX quantum account on X Layer",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "@scure/bip39": "1.6.0",
+    "viem": "2.55.10"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3"
+  }
+}
