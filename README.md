@@ -59,7 +59,7 @@ Paper dollars, real prices, and results that nobody has to take on trust. Market
 
 The leaderboard is therefore not a table on our server. `entrantsFrom` gives it to anybody, and the site links every finished position to a page that reads it back from X Layer.
 
-**The desk is a quantum account too.** Its post-quantum signature is under every price. It cannot trade for anybody, change an order, or write a result that its prices do not give. A full batch settles thirteen positions with 27 ML-DSA-65 signatures in one transaction.
+**The desk is a quantum account too.** Its post-quantum signature is under every price. It cannot trade for anybody, change an order, or write a result that its prices do not give. One transaction can settle thirteen positions and have 27 ML-DSA-65 signatures checked.
 
 **No way to change the rules.** The season's start, its end and the desk are fixed when the contract is created. There is no owner. What is open at the end gets a price from the ten minutes after it, and two days later no result is taken any more, so the ranking is final. Another season is another contract.
 
