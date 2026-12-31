@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Post-quantum accounts for X Layer: contracts, keys, courier",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.18"
