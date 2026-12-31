@@ -49,7 +49,7 @@ process.on("SIGTERM", () => stop());
 await fillFeed(here("../data/feed-base"), 3 * 3_600_000, say);
 
 say("starting a copy of X Layer, this takes a minute or two");
-const { rpc, copy, node } = await startFork({ port: PORTS.copy, blockTime: 1 });
+const { rpc, copy, node } = await startFork({ port: PORTS.copy, blockTime: 1, from: process.env.FORK_RPC });
 children.push(node);
 node.on("exit", () => { say("the copy of X Layer stopped"); stop(1); });
 const data = here(apart ? "../data/apart" : "../data/local");

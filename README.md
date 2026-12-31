@@ -119,7 +119,7 @@ On the site:
 6. Open [Exposure](https://unixlayer.fun/exposure) and look up any address
 7. Open the [tournament](https://unixlayer.fun/perps/tournament), register, claim 1,000 UNSDT, trade, and follow the "X Layer" mark beside a finished position
 
-To run all of it on your own computer, `npm run local` starts a copy of X Layer with the contracts on it, a season and the courier. A copy cannot run X Layer's checks, so there a stand-in says yes only to what the SDK has checked first.
+To run all of it on your own computer, `npm run local` starts a copy of X Layer with the contracts on it, a season and the courier. The copy reads from a public node, and `FORK_RPC=<url>` picks another one. A copy cannot run X Layer's checks, so there a stand-in says yes only to what the SDK has checked first.
 
 ## What it costs
 
