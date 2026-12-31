@@ -14,12 +14,14 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  concatHex, createPublicClient, decodeFunctionData, defineChain, formatEther, getAddress, hexToBytes, http, isAddress, isAddressEqual, isHash, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash,
+  concatHex, createPublicClient, decodeFunctionData, defineChain, formatEther, formatUnits, getAddress, hexToBytes, http, isAddress, isAddressEqual, isHash, keccak256, parseAbi, parseEventLogs, toHex, zeroAddress, zeroHash,
   type Address, type Hex,
 } from "viem";
 import { NETWORK, type QuantumContracts } from "../courier/src/config.ts";
 import { accountAbi, accountAddress, executeDigest, factoryAbi, type Approval, type Call, type FirstKeys } from "../kit/src/account.ts";
 import { DAILY, RECOVERY, isSigned, networkCheck, type KeyKind } from "../kit/src/keys.ts";
+import { readTradingKeys } from "../kit/src/ledger.ts";
+import { closeDigest, payoutOf, perpsAbi, positionOf, resultsIn, type Ledger } from "../kit/src/perps.ts";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
@@ -136,6 +138,32 @@ async function checkTransaction(hash: Hex) {
   hold(`With one bit changed, in byte ${count(place)}, the SDK refuses it`, !isSigned(key, publicKey, digest, bent));
   hold("With the same bit changed X Layer refuses it", !bentAccepted);
   hold("The account has crossed off the nonce, so nobody can use the signature again", crossedOff);
+  if (contracts.perps) for (const call of calls) await checkSettled(call, result.logs, { chainId: NETWORK.chainId, address: contracts.perps });
+}
+
+const ENDS = ["closed by the trader", "liquidated", "hit the ceiling", "closed with the season"];
+/** The finished positions in a call of the desk: each one is held against its trader's own signatures and worked out once more. */
+async function checkSettled(call: Call, logs: Parameters<typeof parseEventLogs>[0]["logs"], ledger: Ledger) {
+  const results = resultsIn(call, ledger);
+  if (!results) return;
+  const settled = parseEventLogs({ abi: perpsAbi, eventName: "Settled", logs }).filter(({ address }) => isAddressEqual(address, ledger.address));
+  const keys = new Map(await Promise.all([...new Set(results.map(({ order }) => order.account))].map(async (account) => [account, await readTradingKeys(chain, ledger, account)] as const)));
+  say(`\n${count(results.length)} finished ${results.length === 1 ? "position" : "positions"} of Quantum Perps in it, in UNSDT, which is paper`);
+  const dollars = (units: bigint) => Number(formatUnits(units, 6)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  for (const { order, orderKey, orderSignature, close, entry, exit, end } of results) {
+    const position = positionOf(order, ledger), known = keys.get(order.account)!, noted = settled.find(({ args }) => args.position === position)?.args;
+    say();
+    row("Position", position);
+    row("Trader", order.account);
+    row("Order", `${order.long ? "long" : "short"} ${order.market} ${order.leverage}x with ${dollars(order.collateral)}, ceiling ${order.ceiling}x`);
+    row("Result", `from ${formatUnits(entry, 8)} to ${formatUnits(exit, 8)}, ${ENDS[end]}, paid ${dollars(noted?.payout ?? 0n)}`);
+    const signed = [{ what: "order", key: orderKey, digest: position, signature: orderSignature }, ...(close ? [{ what: "close", key: close.key, digest: closeDigest(position, close.signedAt, ledger), signature: close.signature }] : [])];
+    for (const { what, key, digest, signature } of signed) {
+      const { publicKey } = known[key];
+      hold(`The ${what} is signed with trading key ${key + 1} of this account, says the SDK, and X Layer says so too`, isSigned(DAILY, publicKey, digest, signature) && await accepts(DAILY, publicKey, digest, signature));
+    }
+    hold("These prices give the payout that the ledger wrote down, to the last digit", noted !== undefined && payoutOf(order, entry, exit).payout === noted.payout);
+  }
 }
 
 type Artifact = { deployedBytecode: { object: Hex; immutableReferences?: Record<string, { start: number; length: number }[]> } };

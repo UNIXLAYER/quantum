@@ -1,6 +1,6 @@
 import { hmac } from "@noble/hashes/hmac.js";
 import { sha512 } from "@noble/hashes/sha2.js";
-import { encodeFunctionData, hashTypedData, hexToBigInt, hexToBytes, hexToString, isAddress, isHex, keccak256, parseAbi, stringToBytes, stringToHex, toHex, type Address, type Hex } from "viem";
+import { decodeFunctionData, encodeFunctionData, hashTypedData, hexToBigInt, hexToBytes, hexToString, isAddress, isAddressEqual, isHex, keccak256, parseAbi, stringToBytes, stringToHex, toHex, type Address, type Hex } from "viem";
 import type { Call } from "./account.ts";
 import { DAILY, dailyKey, isSigned, signDigest, type QuantumKey } from "./keys.ts";
 
@@ -187,6 +187,17 @@ export const settleCall = (ledger: Ledger, results: readonly PerpsResult[]): Cal
     }))],
   }),
 });
+
+/** Reads them back out of a call. Null for a call that settles nothing. */
+export function resultsIn({ target, data }: Pick<Call, "target" | "data">, ledger: Ledger): PerpsResult[] | null {
+  if (!isAddressEqual(target, ledger.address)) return null;
+  const { functionName, args } = decodeFunctionData({ abi: perpsAbi, data });
+  if (functionName !== "settle") return null;
+  return args[0].map(({ order, orderKey, closeSignedAt, closeKey, closeSignature, end, ...rest }) => ({
+    ...rest, order: { ...order, market: marketName(order.market) }, orderKey: Number(orderKey), end: end as PerpsEnd,
+    ...(closeSignature !== "0x" && { close: { signedAt: closeSignedAt, key: Number(closeKey), signature: closeSignature } }),
+  }));
+}
 
 export const joinCall = (ledger: Ledger, publicKey: Hex, inviter: Address | null): Call => {
   if (!isHex(publicKey) || publicKey.length !== 2 + 2 * 1952) throw new Error("Not a trading key");
