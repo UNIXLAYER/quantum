@@ -1,0 +1,17 @@
+{
+  "chainId": 196,
+  "network": "X Layer mainnet",
+  "factory": "0x9112e7AF50bf13f8B97c0B2bB5B6522FcB84BEa5",
+  "implementation": "0x92A3Bf1346c5a5e34a47877479Fe58957a4a19f8",
+  "verifier": "0xEd2d60b3ad64589068cF530c931C6879216999cf",
+  "conditions": "0xaA5f6eC8b991cb766052D640F077322317E89606",
+  "block": 79932836,
+  "transactions": {
+    "factory": "0x150328758fd89a70b50eda3cbfc79f0f81926ae41dfc9fa16359d6bd1ee9e047",
+    "conditions": "0x8e3df1d3b026470b43cf9925d38f5727e804b96b1202fd48c4d0ba38710a8366"
+  },
+  "compiler": "0.8.35+commit.47b9dedd",
+  "commit": "6c0b13d2504430e95da5fea5150f783bef39d3b6",
+  "courier": "",
+  "courierWallet": ""
+}
