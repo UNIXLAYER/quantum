@@ -1,11 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
-  createTestClient, createWalletClient, defineChain, encodeAbiParameters, getAddress, getContractAddress, http, keccak256, parseEther, publicActions, stringToHex, walletActions,
+  concatHex, createTestClient, createWalletClient, defineChain, encodeAbiParameters, encodeFunctionData, getAddress, getContractAddress, http, keccak256, parseEther, publicActions, stringToHex, walletActions,
   type Address, type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { ML_DSA_65, NETWORK, type QuantumContracts } from "../courier/src/config.ts";
+import { accountAddress, factoryAbi } from "../kit/src/account.ts";
+import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../kit/src/keys.ts";
 
 /**
  * A copy of X Layer on this computer, with the quantum contracts deployed on it.
@@ -54,14 +56,32 @@ export async function deployQuantum(copy: Copy): Promise<QuantumContracts> {
   await copy.setBalance({ address: DEPLOYER, value: parseEther("10") });
   await copy.setBalance({ address: localCourier.address, value: parseEther("10") });
   await copy.impersonateAccount({ address: DEPLOYER });
-  const wallet = createWalletClient({ chain: copy.chain, account: DEPLOYER, transport: http(copy.chain.rpcUrls.default.http[0]) });
   const poolManager = encodeAbiParameters([{ type: "address" }], [NETWORK.poolManager]);
   for (const data of [artifact("QuantumFactory").bytecode, `${artifact("OrderConditions").bytecode}${poolManager.slice(2)}` as Hex]) {
-    const receipt = await copy.waitForTransactionReceipt({ hash: await wallet.sendTransaction({ data, gas: 8_000_000n }) });
-    if (receipt.status !== "success") throw new Error("A contract could not be deployed on the copy");
+    await byDeployer(copy, { data });
   }
   const factory = getContractAddress({ from: DEPLOYER, nonce: 0n });
   return { factory: getAddress(factory), implementation: getContractAddress({ from: factory, nonce: 2n }), conditions: getContractAddress({ from: DEPLOYER, nonce: 1n }) };
+}
+
+async function byDeployer(copy: Copy, transaction: { to?: Address; data: Hex }) {
+  const wallet = createWalletClient({ chain: copy.chain, account: DEPLOYER, transport: http(copy.chain.rpcUrls.default.http[0]) });
+  const receipt = await copy.waitForTransactionReceipt({ hash: await wallet.sendTransaction({ account: DEPLOYER, gas: 8_000_000n, ...transaction }) });
+  if (receipt.status !== "success") throw new Error("Our contracts could not be set up on the copy");
+  return receipt;
+}
+
+export type LocalSeason = { ledger: Address; desk: Address; block: number };
+/** Opens a season of Quantum Perps on the copy. Its desk is made for this copy alone, and the seed goes into a file for the service. */
+export async function openSeason(copy: Copy, contracts: QuantumContracts, { end, seedFile }: { end: number; seedFile: string }): Promise<LocalSeason> {
+  const phrase = newPhrase(), seed = dailySeed(phrase), keys = { dailyKeyHash: keyHash(dailyKey(seed)), recoveryKeyHash: keyHash(recoveryKey(phrase)) };
+  const desk = accountAddress({ chainId: NETWORK.chainId, ...contracts }, keys);
+  await byDeployer(copy, { to: contracts.factory, data: encodeFunctionData({ abi: factoryAbi, functionName: "create", args: [keys.dailyKeyHash, keys.recoveryKeyHash] }) });
+  const start = (await copy.getBlock()).timestamp;
+  const terms = encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint256" }, { type: "uint256" }], [contracts.factory, desk, start, BigInt(end)]);
+  const { contractAddress, blockNumber } = await byDeployer(copy, { data: concatHex([artifact("QuantumPerps").bytecode, terms]) });
+  writeFileSync(seedFile, Buffer.from(seed).toString("hex"), { mode: 0o600 });
+  return { ledger: getAddress(contractAddress!), desk, block: Number(blockNumber) };
 }
 
 /** Tells a stand-in that a signature was checked and holds. */
