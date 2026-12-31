@@ -129,6 +129,10 @@ export function signMessageHash(key: QuantumKey, message: { chainId: number; acc
   );
 }
 
+/** Seconds from asking for the keys of new words until they can take over, and how long they can after that. */
+export const NEW_KEYS_DELAY = 7 * 86_400;
+export const NEW_KEYS_WINDOW = 30 * 86_400;
+
 /** What an owner signs, as a message, to read the orders the courier keeps for them. */
 export const sessionHash = (until: number): Hex => keccak256(stringToHex(`Read my waiting orders at UNIX until ${until}`));
 
@@ -143,6 +147,9 @@ export function delivery(calls: readonly Call[], approval: Approval, account: Ad
   const { dailyKeyHash, recoveryKeyHash } = create.keys;
   return { to: create.factory, data: encodeFunctionData({ abi: factoryAbi, functionName: "createAndExecute", args: [dailyKeyHash, recoveryKeyHash, [...calls], approval] }) };
 }
+
+/** Puts requested keys in place once their time has come. It needs no signature, so whoever has lost both old keys still gets in. */
+export const confirmation = (account: Address): Transaction => ({ to: account, data: encodeFunctionData({ abi: accountAbi, functionName: "confirmNewKeys" }) });
 
 /** Calls and approvals as JSON and back: numbers travel as decimal strings. */
 export type Wire<T> = T extends bigint ? string : T extends readonly (infer U)[] ? Wire<U>[] : T extends object ? { [K in keyof T]: Wire<T[K]> } : T;

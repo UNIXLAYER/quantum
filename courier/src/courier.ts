@@ -3,7 +3,7 @@ import {
   BaseError, createPublicClient, createWalletClient, decodeErrorResult, decodeFunctionData, defineChain, encodeFunctionData, http, isAddressEqual, keccak256, parseAbi,
   type Address, type Hex, type LocalAccount, type PublicClient, type Transport, type WalletClient, type Chain,
 } from "viem";
-import { ANYBODY, accountAbi, accountAddress, delivery, executeDigest, factoryAbi, fromWire, messageDigest, sessionHash, toWire, type Call, type FirstKeys, type Signed } from "../../kit/src/account.ts";
+import { ANYBODY, accountAbi, accountAddress, confirmation, delivery, executeDigest, factoryAbi, fromWire, messageDigest, sessionHash, toWire, type Call, type FirstKeys, type Signed } from "../../kit/src/account.ts";
 import { conditionsAbi } from "../../kit/src/orders.ts";
 import { DAILY, RECOVERY, isSigned, networkCheck } from "../../kit/src/keys.ts";
 import { COIN_CALLS, LIMITS, NETWORK, type Limits, type QuantumContracts } from "./config.ts";
@@ -25,6 +25,7 @@ const ZERO: Hex = `0x${"00".repeat(32)}`;
 /** What the page calls an action, so it can show it again later. */
 const MOST_NOTE = 600;
 const CREATED = "Account created on X Layer";
+const NEW_WORDS = "New words took over";
 const DAY = 86_400;
 /** After this many seconds without a receipt a transaction counts as lost. */
 const LOST = 180;
@@ -137,6 +138,13 @@ export class Courier {
     const data = encodeFunctionData({ abi: factoryAbi, functionName: "create", args: [keys.dailyKeyHash, keys.recoveryKeyHash] });
     const hash = await this.pay(account, { to: this.setup.contracts.factory, data }, { caller, note: CREATED, fresh: true, signed: false });
     await this.client.waitForTransactionReceipt({ hash, timeout: 30_000 });
+  }
+
+  /** Puts the keys of new words in place after their seven days. The account itself knows whether it is time. */
+  async confirm(account: Address, caller: string): Promise<Hex> {
+    await this.keysOf(account);
+    this.meter(account, caller, false);
+    return this.pay(account, confirmation(account), { caller, note: NEW_WORDS, fresh: false, signed: false });
   }
 
   private async pay(account: Address, transaction: { to: Address; data: Hex }, about: { caller: string; note: string; fresh: boolean; signed: boolean }): Promise<Hex> {
@@ -301,6 +309,7 @@ const WORDS: Record<string, string> = {
   NeedsRecoveryKey: "This needs the recovery key",
   NonceUsed: "This was already carried out",
   NotTheCourier: "This was signed for another courier",
+  TooEarly: "It is too early for that",
   NotSigned: "X Layer did not accept the signature",
   Expired: "The signature has run out, sign again",
   NotFeeRecipient: "This account does not hold the fees of that coin",

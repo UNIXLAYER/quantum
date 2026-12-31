@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 import {
-  concatHex, createTestClient, createWalletClient, encodeAbiParameters, encodeFunctionData, getAddress, http, keccak256, parseEther, publicActions, toFunctionSelector, toHex,
+  concatHex, createTestClient, createWalletClient, encodeFunctionData, getAddress, http, keccak256, parseEther, publicActions, toFunctionSelector, toHex,
   type Address, type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { foundry } from "viem/chains";
-import { ANYBODY, accountAbi, accountAddress, approve, delivery, factoryAbi, fromWire, messageDigest, signMessageHash, toWire, executeDigest, type Call, type Deployment } from "../src/account.ts";
+import { ANYBODY, NEW_KEYS_DELAY, NEW_KEYS_WINDOW, accountAbi, accountAddress, approve, delivery, factoryAbi, fromWire, messageDigest, signMessageHash, toWire, executeDigest, type Call, type Deployment } from "../src/account.ts";
 import { DAILY, RECOVERY, dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, type KeyKind } from "../src/keys.ts";
 import { artifact, now } from "./chain.ts";
 
@@ -51,6 +51,11 @@ before(async () => {
   account = accountAddress(deployment, keys);
 });
 after(() => node.kill());
+
+test("the kit and the contract agree on how long new keys wait", async () => {
+  const read = (functionName: "NEW_KEYS_DELAY" | "NEW_KEYS_WINDOW") => client.readContract({ address: deployment.implementation, abi: accountAbi, functionName });
+  assert.deepEqual([Number(await read("NEW_KEYS_DELAY")), Number(await read("NEW_KEYS_WINDOW"))], [NEW_KEYS_DELAY, NEW_KEYS_WINDOW]);
+});
 
 test("the kit and the contract agree on the address", async () => {
   const theirs = await client.readContract({ address: deployment.factory, abi: factoryAbi, functionName: "accountOf", args: [keys.dailyKeyHash, keys.recoveryKeyHash] });

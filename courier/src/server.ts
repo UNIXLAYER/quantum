@@ -8,6 +8,7 @@ import { callerId, Refusal, type Courier } from "./courier.ts";
  *   GET  /v1/activity      ?account=0x                        what the courier carried for an account
  *   POST /v1/deliver       { account, keys?, signed, note? }  carry out signed calls now
  *   POST /v1/orders        { account, keys?, signed, note }   keep signed calls until their condition holds
+ *   POST /v1/confirm       { account }                        put requested keys in place, once their time has come
  *   POST /v1/session       { account, keys?, until, kind, publicKey, signature }
  *   GET  /v1/orders        Authorization: Bearer <session>    an account's own orders
  */
@@ -81,6 +82,7 @@ export function serve(courier: Courier, { origins, behindProxy = false, extra }:
       const account = address(input.account), keys = firstKeys(input.keys);
       if (path === "/v1/deliver") return answer(200, { hash: await courier.deliver({ account, keys, signed: input.signed, note: String(input.note ?? ""), caller }) });
       if (path === "/v1/orders") return answer(200, { id: await courier.placeOrder({ account, keys, signed: input.signed, note: String(input.note ?? ""), caller }) });
+      if (path === "/v1/confirm") return answer(200, { hash: await courier.confirm(account, caller) });
       if (path === "/v1/session") return answer(200, { session: await courier.openSession({ account, keys, until: Number(input.until), kind: input.kind === 1 ? 1 : 0, publicKey: bytes(input.publicKey), signature: bytes(input.signature) }) });
       return answer(404, { error: "Nothing here" });
     } catch (error) {
