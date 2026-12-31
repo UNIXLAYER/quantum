@@ -5,7 +5,8 @@
 //
 // The perps service shares its rules with the pages of the site and its signatures with this repository, so its files
 // come from three places. Secrets are never part of it: they are set where the service runs. CONTRACTS names another
-// file with the deployed contracts, to try it on the local copy.
+// file with the deployed contracts, to try it on the local copy. The season in that file is the one the perps service runs,
+// and COURIER_URL tells it on the server where the courier is.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,5 +39,11 @@ for (const [from, name] of FILES[service]) {
 writeFileSync(join(to, "web-package.json"), JSON.stringify({ type: "module" }));
 if (service === "perps") cpSync(join(to, "web-package.json"), join(to, "web/package.json"));
 rmSync(join(to, "web-package.json"));
+if (service === "perps") {
+  const { perps, season } = JSON.parse(readFileSync(join(to, "quantum/deployments/196.json"), "utf8"));
+  if (!perps || !season?.block) stop("There is no season in the file with the contracts: npm run season");
+  writeFileSync(join(to, "perps/season.json"), JSON.stringify({ rpc: process.env.RPC_URL ?? "https://rpc.xlayer.tech", ledger: perps, block: season.block }, null, 2));
+  console.log(`The season is ${perps}, until ${new Date(season.end * 1_000).toISOString()}`);
+}
 writeFileSync(join(to, "Dockerfile"), readFileSync(join(quantum, "Dockerfile"), "utf8").replaceAll("quantum/courier/src/main.ts", START[service]));
 console.log(`${service} is packed in ${to}`);
