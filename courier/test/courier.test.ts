@@ -3,11 +3,9 @@ import { test } from "node:test";
 import { encodeFunctionData, getAddress, parseAbi, parseEther, toHex, type Hex } from "viem";
 import { NEW_KEYS_DELAY, accountAbi, takeOver, type Call } from "../../kit/src/account.ts";
 import { dailyKey, dailySeed, keyHash, newPhrase, recoveryKey } from "../../kit/src/keys.ts";
-import { copyLimits, localCourier, vouch } from "../../scripts/fork.ts";
+import { localCourier } from "../../scripts/fork.ts";
 import { NETWORK } from "../src/config.ts";
-import { Courier } from "../src/courier.ts";
-import { Store } from "../src/store.ts";
-import { OKB, abi, begin, contracts, copy, courier, deliver, held, launch, owner, post, signed, store, trade } from "./setup.ts";
+import { OKB, abi, another, begin, copy, courier, deliver, held, launch, owner, post, signed, store, trade } from "./setup.ts";
 
 /** The courier: what it carries, what it refuses, and what it says then. */
 begin(8558);
@@ -71,8 +69,7 @@ test("only the recovery key hands on the fees of a coin", async () => {
 
 test("keeps to its limits", async () => {
   const ana = await owner();
-  const tight = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, perAccount: 2, gas: 900_000n } });
-  const poor = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, perCallerDay: 1n } });
+  const { courier: tight } = another({ perAccount: 2, gas: 900_000n }), { courier: poor } = another({ perCallerDay: 1n });
   const pay: Call[] = [{ target: localCourier.address, value: 1n, data: "0x" }];
   const once = async () => tight.deliver({ account: ana.account, keys: ana.keys, signed: await signed(ana, pay), note: "", caller: "somebody" });
   await copy.waitForTransactionReceipt({ hash: await once() });
@@ -116,4 +113,6 @@ test("puts the keys of new words in place, for whoever has the words", async () 
   const { hash } = await confirm(by(time)) as unknown as { hash: Hex };
   assert.equal((await copy.waitForTransactionReceipt({ hash })).status, "success");
   assert.deepEqual([await read("dailyKeyHash"), await read("recoveryKeyHash")], [next.dailyKeyHash, next.recoveryKeyHash]);
+  // Whoever has the old daily key could use up what it may do, but not this.
+  assert.equal(store.since(0, { purse: "recovery", account: ana.account }).count, 1);
 });

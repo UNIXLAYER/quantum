@@ -95,7 +95,8 @@ export function serve(courier: Courier, { origins, edgeKey, extra }: Options): S
       if (edgeKey !== undefined && !viaEdge && !(request.method === "GET" && path === "/v1/status")) return answer(403, { error: "not here" });
       if (request.method === "OPTIONS") return answer(204, null);
       // Anybody can write an address into a header, so it counts only from the Worker. Otherwise it is the one at the other end of the line.
-      const caller = callerId((viaEdge && String(request.headers["cf-connecting-ip"] ?? "")) || request.socket.remoteAddress || "");
+      // The Worker has a header of its own for it, because Cloudflare may write itself into cf-connecting-ip on the way here.
+      const caller = callerId((viaEdge && String(request.headers["x-visitor-ip"] ?? "")) || request.socket.remoteAddress || "");
       if (tooMany(caller)) return busy();
       if (request.method === "GET" && path === "/v1/status") return answer(200, await courier.status());
       if (request.method === "GET" && path === "/v1/activity") return answer(200, { activity: courier.activity(address(searchParams.get("account"))) });

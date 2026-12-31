@@ -169,7 +169,8 @@ export class Store {
       // One that got lost can go out again under the same number, and then it is the same transaction.
       this.db.prepare("INSERT OR REPLACE INTO deliveries (hash, nonce, raw, request, purse, account, caller, created, sent, fresh, signed, gas, spent, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(hash, nonce, raw, request, purse, account, caller, created, created, fresh ? 1 : 0, signed ? 1 : 0, gas, spent, note);
-      if (order) this.db.prepare("UPDATE orders SET state = 'sent', hash = ?, why = NULL WHERE id = ?").run(hash, order);
+      // It can have ended since it was looked at, or another courier with the same books was faster. Then none of this is written.
+      if (order && !this.db.prepare("UPDATE orders SET state = 'sent', hash = ?, why = NULL WHERE id = ? AND state = 'waiting'").run(hash, order).changes) throw new Error("This order does not wait any more");
     });
   }
 

@@ -83,7 +83,11 @@ export class Courier {
   constructor(setup: Setup) {
     this.setup = setup;
     const { factory, hook, pairFactory, pairHook, router, permit2 } = NETWORK, { conditions, perps } = setup.contracts;
-    const chain = defineChain({ id: NETWORK.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: [setup.rpc] } }, contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } } });
+    const chain = defineChain({
+      id: NETWORK.chainId, name: "X Layer", nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 }, rpcUrls: { default: { http: [setup.rpc] } }, contracts: { multicall3: { address: "0xcA11bde05977b3631167028862bE2a173976CA11" } },
+      // Only what the block asks for is paid. The rest is room, so that one transaction does not get stuck when gas gets dearer, and all the others behind it.
+      fees: { baseFeeMultiplier: 2 },
+    });
     this.address = setup.wallet.address;
     this.limits = { ...LIMITS, ...setup.limits };
     this.log = setup.log ?? (() => {});
@@ -219,7 +223,7 @@ export class Courier {
     const gas = needed + needed / 4n + 400_000n;
     if (gas > (this.trusts(account) ? this.limits.trustedGas : this.limits.gas)) throw new Refusal(TOO_MUCH_GAS, true);
     this.reserve(hold, { gas, spent: gas * maxFeePerGas });
-    const hash = await this.send({ ...call, gas }, { ...hold, account }, hold, about);
+    const hash = await this.send(account, { ...call, gas }, hold, about);
     this.log(`${account} ${hold.fresh ? "(new) " : ""}${hash}`);
     return hash;
   }
@@ -230,7 +234,7 @@ export class Courier {
     if (unanswered(error)) return error;
     // A node counts down from what the wallet can pay, or from what a block can hold.
     const allowance = /gas required exceeds allowance \((\d+)\)/i.exec(text)?.[1];
-    if (/insufficient funds for gas/i.test(text) || (allowance && BigInt(allowance) < this.limits.gas)) return new Refusal(NO_MONEY, true);
+    if (/insufficient funds for gas/i.test(text) || (allowance && BigInt(allowance) < this.limits.trustedGas)) return new Refusal(NO_MONEY, true);
     if (allowance) return new Refusal(TOO_MUCH_GAS, true);
     const found = error instanceof BaseError ? (error.walk((cause) => typeof (cause as { data?: unknown }).data === "string") as { data?: Hex } | null) : null;
     return new Refusal(reasonOf(error) ?? (/insufficient|exceeds the balance|OutOfFund/i.test(text) ? "The account does not hold enough OKB" : "This would fail right now, so it was not sent"), false, found?.data);
@@ -240,7 +244,8 @@ export class Courier {
    * One transaction after the other, so two of them never take the same number. Each is signed and written down before
    * X Layer hears of it: if the courier stops right then or no answer comes, `follow` knows what to look for.
    */
-  private send(transaction: { to: Address; data: Hex; gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }, { purse, account, caller, fresh, gas, spent }: Hold & { account: Address }, hold: Hold, about: About): Promise<Hex> {
+  private send(account: Address, transaction: Transaction & { gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }, hold: Hold, about: About): Promise<Hex> {
+    const { purse, caller, fresh, gas, spent } = hold;
     const next = this.queue.then(async () => {
       for (let again = false; ; again = true) {
         const nonce = this.store.freeNonce(await this.client.getTransactionCount({ address: this.address, blockTag: "pending" }));
@@ -400,9 +405,10 @@ export class Courier {
     const waiting = this.store.waitingOrders(), known = new Set(waiting.map(({ id }) => id));
     for (const id of this.patience.keys()) if (!known.has(id)) this.patience.delete(id);
     if (!waiting.length) return;
-    const head = Number(await this.client.getBlockNumber({ cacheTime: 0 }));
+    // Which nonces are used is asked for this very block, and so are the events later on. An order that goes through in between is for the next round.
+    const head = Number(await this.client.getBlockNumber({ cacheTime: 0 })), blockNumber = BigInt(head);
     const [used, epochs] = await Promise.all([
-      Promise.all(waiting.map(({ account, kind, nonce }) => this.client.readContract({ address: account, abi: accountAbi, functionName: "isNonceUsed", args: [kind, BigInt(nonce)] }).catch(() => null))),
+      Promise.all(waiting.map(({ account, kind, nonce }) => this.client.readContract({ address: account, abi: accountAbi, functionName: "isNonceUsed", args: [kind, BigInt(nonce)], blockNumber }).catch(() => null))),
       Promise.all(waiting.map(({ account, kind }) => this.epochOf(account, kind).catch(() => null))),
     ]);
     const due: Order[] = [];
@@ -430,9 +436,9 @@ export class Courier {
     if (this.store.otherWentThrough(order)) return;
     const explain = (why: string) => { if (why !== order.why) this.store.explain(order.id, why); };
     const hold: Hold = { purse: "order", caller: order.caller, account: order.account, fresh: false, gas: 0n, spent: 0n };
-    const why = this.budget.take(hold);
-    if (why) return explain(why);
-    const tries = this.patience.get(order.id)?.tries ?? 0;
+    const why = this.budget.take(hold), tries = this.patience.get(order.id)?.tries ?? 0;
+    // Another gets its turn in the next round, and hears about it too.
+    if (why) { this.patience.set(order.id, { tries, next: now() + 10 }); return explain(why); }
     this.patience.set(order.id, { tries: tries + 1, next: now() + Math.min(60, 2 ** tries) });
     try {
       const signed = fromWire(JSON.parse(this.store.signedOf(order.id)));
@@ -447,25 +453,24 @@ export class Courier {
     }
   }
 
-  /** Orders whose nonce is used up: carried out after all, or taken back. X Layer knows which, so nobody is told that an order was cancelled when it was not. */
+  /**
+   * Orders whose nonce is used up: carried out after all, or taken back. X Layer knows which, so nobody hears that an
+   * order was cancelled when it was not. First come our own transactions, then the accounts' events, for orders that
+   * went through without a trace in these books because the books are older.
+   */
   private async trace(orders: Order[], head: number): Promise<void> {
-    const rest: Order[] = [];
-    for (const order of orders) {
-      const hash = await this.carriedOut(order, head);
-      if (hash) this.store.endOrder(order.id, "done", { hash }); else rest.push(order);
+    const found = new Map<Hex, Hex>(), missing = () => orders.filter(({ digest }) => !found.has(digest));
+    for (const { id, digest } of orders) {
+      for (const hash of this.store.hashesOf(`order ${id}`)) if ((await this.receipt(hash))?.status === "success") found.set(digest, hash);
     }
-    for (const order of rest) this.store.endOrder(order.id, "cancelled", this.store.otherWentThrough(order) ? { why: OTHER } : {});
-  }
-
-  /** The transaction in which exactly this order went through: one of ours, or one these books do not know of because they are older than it. */
-  private async carriedOut({ id, account, digest }: Order, head: number): Promise<Hex | null> {
-    for (const hash of this.store.hashesOf(`order ${id}`)) if ((await this.receipt(hash))?.status === "success") return hash;
     const from = Math.max(this.store.looked() - 100, head - 100 * LOOKS + 1, 0);
-    for (let to = head; to >= from; to -= 100) {
-      const [event] = await this.client.getLogs({ address: account, event: executed, args: { digest }, fromBlock: BigInt(Math.max(from, to - 99)), toBlock: BigInt(to) });
-      if (event) return event.transactionHash;
+    for (let to = head; to >= from && missing().length; to -= 100) {
+      const address = [...new Set(missing().map(({ account }) => account))], args = { digest: missing().map(({ digest }) => digest) };
+      const events = await this.client.getLogs({ address, event: executed, args, fromBlock: BigInt(Math.max(from, to - 99)), toBlock: BigInt(to) });
+      for (const { args: { digest }, transactionHash } of events) found.set(digest!, transactionHash);
     }
-    return null;
+    for (const { id, digest } of orders) if (found.has(digest)) this.store.endOrder(id, "done", { hash: found.get(digest) });
+    for (const order of missing()) this.store.endOrder(order.id, "cancelled", this.store.otherWentThrough(order) ? { why: OTHER } : {});
   }
 
   /** Asks the conditions themselves, now or as they were at a block. Questions of the same moment travel together. */
@@ -491,5 +496,5 @@ function read<T>(parse: () => T): T {
 
 const fingerprint = (account: Address, what: unknown) => createHash("sha256").update(account).update(JSON.stringify(what) ?? "").digest("hex");
 const short = (error: unknown) => (error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ""}` : String((error as Error)?.message ?? error)).slice(0, 300);
-/** The node said nothing at all, neither yes nor no. */
-const unanswered = (error: unknown) => error instanceof BaseError && error.walk((cause) => cause instanceof HttpRequestError || cause instanceof TimeoutError) !== null;
+/** The node said neither yes nor no. */
+const unanswered = (error: unknown) => error instanceof BaseError && (/rate limit|too many requests/i.test(short(error)) || error.walk((cause) => cause instanceof HttpRequestError || cause instanceof TimeoutError) !== null);

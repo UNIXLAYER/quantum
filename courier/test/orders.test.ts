@@ -4,10 +4,7 @@ import { encodeFunctionData, parseEther, toHex, type Hex } from "viem";
 import { accountAbi, messageDigest, sessionHash, type Call } from "../../kit/src/account.ts";
 import { DAILY, dailyKey, dailySeed, keyHash, signDigest } from "../../kit/src/keys.ts";
 import { whenAfter, whenAtLeast, whenAtMost } from "../../kit/src/orders.ts";
-import { copyLimits, localCourier, vouch } from "../../scripts/fork.ts";
-import { Courier } from "../src/courier.ts";
-import { Store } from "../src/store.ts";
-import { api, begin, clock, contracts, copy, courier, deliver, epochOf, held, launch, order, owner, post, priceOf, reaches, signed, store, trade, type Owner } from "./setup.ts";
+import { another, anywhere, api, begin, clock, contracts, copy, courier, deliver, epochOf, held, launch, order, owner, pay, post, priceOf, reaches, signed, store, trade, type Owner } from "./setup.ts";
 
 /** Orders at the courier: they wait, they are private, and they die with the key that signed them. */
 begin(8557);
@@ -95,14 +92,14 @@ test("the first thing an account ever does can be an order", async () => {
 
 test("orders die with the key that signed them", async () => {
   const ana = await owner();
-  const { coin, poolId } = await launch(ana);
-  const placed = await post("/v1/orders", { account: ana.account, signed: await order(ana, [whenAtMost(contracts.conditions, poolId, (await priceOf(poolId)) * 2, 18), ...trade(coin, true, parseEther("0.1"))]), note: "dip" });
+  // Its moment has come, but nobody has looked at it yet.
+  const placed = await post("/v1/orders", { account: ana.account, keys: ana.keys, signed: await order(ana, [whenAfter(contracts.conditions, 1), ...pay()]), note: "due" });
   assert.equal(placed.status, 200);
   const next = dailyKey(dailySeed(ana.phrase, 1));
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "replaceDailyKey", args: [keyHash(next)] }) }], { key: ana.recovery })).error, undefined);
-  await reaches(ana.account, "dip", "cancelled");
+  await reaches(ana.account, "due", "cancelled");
   // Also one whose moment is far away: it must not look as if it were still waiting.
-  const far = await post("/v1/orders", { account: ana.account, signed: await order({ ...ana, daily: next }, [whenAfter(contracts.conditions, Number(await clock()) + 86_400), ...trade(coin, true, parseEther("0.1"))]), note: "tomorrow" });
+  const far = await post("/v1/orders", { account: ana.account, signed: await order({ ...ana, daily: next }, [whenAfter(contracts.conditions, Number(await clock()) + 86_400), ...pay()]), note: "tomorrow" });
   assert.equal(far.status, 200, String(far.error));
   await reaches(ana.account, "tomorrow", "waiting");
   assert.equal((await deliver(ana, [{ target: ana.account, value: 0n, data: encodeFunctionData({ abi: accountAbi, functionName: "voidSignatures" }) }], { key: next })).error, undefined);
@@ -111,10 +108,9 @@ test("orders die with the key that signed them", async () => {
 
 test("takes orders only from accounts that can pay, and only so many", async () => {
   const ana = await owner(), poor = await owner("0");
-  const { coin, poolId } = await launch(ana);
-  const small = new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, store: new Store(":memory:"), beforeCheck: vouch(copy), pollingInterval: 50, limits: { ...copyLimits, orders: 2, ordersPerCaller: 3 } });
-  const dip = [whenAtMost(contracts.conditions, poolId, (await priceOf(poolId)) / 2, 18), ...trade(coin, true, parseEther("0.1"))];
-  const place = async (who: Owner, caller: string) => small.placeOrder({ account: who.account, keys: who.keys, signed: await order(who, dip), note: "", caller });
+  const { courier: small } = another({ orders: 2, ordersPerCaller: 3 });
+  const later = [whenAfter(contracts.conditions, Number(await clock()) + 86_400), ...pay(anywhere(), parseEther("0.1"))];
+  const place = async (who: Owner, caller: string) => small.placeOrder({ account: who.account, keys: who.keys, signed: await order(who, later), note: "", caller });
   await assert.rejects(place(poor, "poor"), /does not hold enough OKB/);
   await place(ana, "home");
   await place(ana, "home");

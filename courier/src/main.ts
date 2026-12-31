@@ -4,9 +4,10 @@
 //   CONTRACTS        path of the file with the deployed quantum contracts
 //   ORIGINS          sites that may call it, separated by commas
 //   DATA_DIR         where the orders are kept
-//   EDGE_KEY         what the Worker in front of it says in x-edge-key. Without it nobody gets further than /v1/status, and
-//                    cf-connecting-ip counts only next to it. Leave it out where people reach the courier directly
+//   EDGE_KEY         what the Worker in front of it (edge/worker.js) says in x-edge-key. Without it nobody gets further than
+//                    /v1/status, and x-visitor-ip counts only next to it. Leave it out where people reach the courier directly
 //   QUANTUM_TRUSTED  accounts of our own with an allowance of their own, separated by commas, like the desk of Quantum Perps
+//   PORT, HOST       where it listens, 3073 on this machine alone if they are not set
 import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getAddress, type Hex } from "viem";

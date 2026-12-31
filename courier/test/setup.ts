@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import { after, before } from "node:test";
 import { encodeAbiParameters, encodeFunctionData, parseAbi, parseEther, type Address, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAddress } from "viem/accounts";
 import { accountAbi, accountAddress, approve, toWire, type Call } from "../../kit/src/account.ts";
 import { DAILY, dailyKey, dailySeed, keyHash, newPhrase, recoveryKey, type KeyKind, type QuantumKey } from "../../kit/src/keys.ts";
 import { coinPriceFrom, conditionsAbi } from "../../kit/src/orders.ts";
 import { copyLimits, deployQuantum, localCourier, startFork, vouch, type Copy } from "../../scripts/fork.ts";
-import { NETWORK, type QuantumContracts } from "../src/config.ts";
-import { Courier } from "../src/courier.ts";
+import { NETWORK, type Limits, type QuantumContracts } from "../src/config.ts";
+import { Courier, type Setup } from "../src/courier.ts";
 import { serve } from "../src/server.ts";
 import { Store, type OrderState } from "../src/store.ts";
 
@@ -103,6 +104,32 @@ export async function reaches(account: Address, note: string, state: OrderState)
     await new Promise((done) => setTimeout(done, 50));
   }
   assert.equal(now(), state, note);
+}
+
+/** Another courier on the same copy, with limits and books of its own. */
+export function another(limits: Partial<Limits> = {}, more: Partial<Setup> = {}): { courier: Courier; books: Store } {
+  const books = more.store ?? new Store(":memory:");
+  return { books, courier: new Courier({ rpc: copy.chain.rpcUrls.default.http[0], wallet: localCourier, contracts, beforeCheck: vouch(copy), pollingInterval: 50, ...more, store: books, limits: { ...copyLimits, ...limits } }) };
+}
+
+export const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+/** An address nobody has seen before. */
+export const anywhere = (): Address => privateKeyToAddress(generatePrivateKey());
+/** The smallest thing an account can do: hand somebody one wei. */
+export const pay = (to = anywhere(), value = 1n): Call[] => [{ target: to, value, data: "0x" }];
+/** Leaves an order with a courier directly, and looks it up again. */
+export async function leave({ courier: at, books }: { courier: Courier; books: Store }, who: Owner, calls: Call[], { caller = "home", nonce }: { caller?: string; nonce?: bigint } = {}) {
+  const id = await at.placeOrder({ account: who.account, keys: who.keys, signed: await order(who, calls, { nonce }), note: "", caller });
+  return () => books.ordersOf(who.account).find((one) => one.id === id)!;
+}
+/** Lets a block and a round of a courier pass until something is so. */
+export async function until(at: Courier, so: () => boolean) {
+  for (let round = 0; round < 60 && !so(); round++) {
+    await copy.mine({ blocks: 1 });
+    await at.tick();
+    await pause(50);
+  }
+  assert.ok(so(), "it did not come to that");
 }
 
 /** Starts it all before the tests of a file. */
