@@ -84,7 +84,7 @@ domain: name "UNIX Quantum Account", version "1", chainId, verifyingContract = t
 
 Paper dollars, real prices, and results that nobody has to take on trust. Markets are BTC, ETH and OKB at 500x to 1000x, and $UNIX at 2x to 10x with small positions. Everybody starts with 1,000 UNSDT, which is worth nothing and cannot be sent.
 
-**Only post-quantum accounts can join.** `join` looks it up on X Layer: a quantum account from the factory here, or an address that X Layer itself upgraded. An ordinary address is refused.
+**Only post-quantum accounts can join.** `join` looks it up on X Layer: a quantum account from the factory here, or an address that X Layer itself upgraded. An ordinary address is refused. On the site an upgraded wallet enters as it is: it sends `join` itself, pays its own gas, and gets a trading key that the browser draws at random.
 
 **A key that can only trade.** Joining puts a second ML-DSA-65 key on record. It signs orders and closes without a prompt, so nobody has to unlock anything while a price moves, and it has no power over the account. The key follows from the daily key, so it is there again on every device.
 
